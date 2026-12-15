@@ -1,0 +1,32 @@
+{
+  "name": "blog-wrapped",
+  "version": "1.0.0",
+  "description": "Blog Wrapped — 独立博客 2026 年度写作报告（零依赖、零数据库、一键部署到 Cloudflare Pages）",
+  "type": "module",
+  "private": false,
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "homepage": "https://blog-wrapped.liudon.xyz",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/liudon/blog-wrapped.git"
+  },
+  "author": {
+    "name": "流动",
+    "url": "https://liudon.com"
+  },
+  "scripts": {
+    "dev": "node scripts/dev-server.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "keywords": [
+    "blog-wrapped",
+    "indie-blog",
+    "rss",
+    "atom",
+    "annual-report",
+    "cloudflare-pages"
+  ],
+  "license": "MIT"
+}

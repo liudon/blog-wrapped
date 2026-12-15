@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f8f6f0">
+  <meta name="description" content="输入你的独立博客地址或 RSS 链接，翻开 2026 年度写作报告，回顾这一年的文章、字数、高频主题与写作节奏，生成可分享的年度海报。">
+  <title>Blog Wrapped · 2026 博客年度报告</title>
+  <link rel="icon" href="./logo.svg">
+  <link rel="preload" href="./fonts/unbounded.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./story.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h18m-7-7 7 7-7 7"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="m7 4 12 8-12 8Z" fill="currentColor"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></symbol>
+    <symbol id="volume" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8m3-11q7 7 0 14"/></symbol>
+    <symbol id="muted" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 9l6 6m0-6-6 6"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+    <symbol id="repeat" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 9"/></symbol>
+    <symbol id="pencil-art" viewBox="0 0 246 226" aria-hidden="true">
+      <g fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+        <path class="scribble" d="M126 137C78 122 5 170 27 181S144 139 148 158C152 177 66 204 94 205Q111 206 161 184"/>
+        <g transform="rotate(34 143 104)">
+          <path fill="currentColor" d="M124 47Q124 33 138 33H163Q177 33 177 47V160L150 201L124 160Z"/>
+          <rect x="119" y="29" width="51" height="49" rx="14" fill="#ff77b9"/>
+          <path fill="#fff0ca" d="M119 64H170V157L144 198L119 157Z"/>
+          <path fill="#ff8b39" d="M119 73H170V157L153 149L136 157L119 150Z"/>
+          <path fill="#ffbd45" d="M136 78H153V149L136 157Z" stroke-width="3"/>
+          <path fill="currentColor" d="M134 182L144 198L155 181Z"/>
+          <rect x="117" y="55" width="55" height="21" rx="4" fill="white"/>
+          <path d="M120 65H167" stroke-width="2.5"/>
+          <path d="M128 43Q128 38 135 38" stroke="white" stroke-width="3"/>
+        </g>
+        <path d="M137 38L127 16M119 54L95 44M207 100L228 98"/>
+      </g>
+      <use href="#glint" x="35" y="69" width="45" height="50" fill="var(--pink)" stroke="currentColor" stroke-width="2.7"/>
+      <use href="#glint" x="186" y="146" width="31" height="35"/>
+    </symbol>
+    <symbol id="glint" viewBox="0 0 48 48"><path d="M24 3Q27 21 45 24Q27 27 24 45Q21 27 3 24Q21 21 24 3Z" stroke-linejoin="round"/></symbol>
+    <symbol id="rays" viewBox="0 0 60 60">
+      <path d="M9 32L13 7M22 38L43 15M31 51L56 43" stroke="currentColor" fill="none" stroke-width="6" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="layout0" viewBox="0 0 24 24"><path d="M3 3h7v10H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 17h7v4H3z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="layout1" viewBox="0 0 24 24"><path d="M4 7V4h16v3M12 4v16m-4 0h8" stroke-width="3"/></symbol>
+    <symbol id="layout2" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 8h10M7 12h10M7 16h6"/></symbol>
+    <symbol id="feed" viewBox="0 0 24 24"><path d="M4 4a16 16 0 0 1 16 16M4 11a9 9 0 0 1 9 9"/><circle cx="5.2" cy="18.8" r="1.8" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="star" viewBox="0 0 40 40"><path d="M20 0v40M0 20h40M6 6l28 28M6 34 34 6" stroke="currentColor" stroke-width="6.5"/></symbol>
+  </svg>
+  <div id="landing">
+    <header class="wrap nav">
+      <a href="./" class="brand" aria-label="Blog Wrapped 首页"><img src="./logo.svg" alt="">Blog Wrapped</a>
+    </header>
+    <main class="wrap hero">
+      <section class="intro">
+        <div class="headline">
+          <svg class="drawing pencil" viewBox="0 0 246 226" aria-hidden="true"><use href="#pencil-art"/></svg>
+          <h1><b id="headline-year">2026</b>，<br><span>你写下了什么？</span></h1>
+          <svg class="drawing diary" viewBox="0 0 246 226" aria-hidden="true">
+            <g fill="none" stroke="currentColor" stroke-width="4.3" stroke-linecap="round" stroke-linejoin="round">
+              <g transform="rotate(12 125 116)">
+                <rect x="54" y="55" width="154" height="131" rx="15" fill="currentColor"/>
+                <rect x="47" y="48" width="154" height="131" rx="15" fill="white"/>
+                <rect x="47" y="43" width="154" height="126" rx="15" fill="var(--violet)"/>
+                <path d="M47 83H201"/>
+                <path d="M63 65h12m25 0h12m25 0h12m25 0h12" stroke-width="11"/>
+                <g fill="white" stroke-width="3.6">
+                  <rect x="64" y="27" width="11" height="39" rx="5.5"/>
+                  <rect x="101" y="27" width="11" height="39" rx="5.5"/>
+                  <rect x="138" y="27" width="11" height="39" rx="5.5"/>
+                  <rect x="175" y="27" width="11" height="39" rx="5.5"/>
+                </g>
+                <text id="cover-date" x="124" y="141" text-anchor="middle" textLength="132" lengthAdjust="spacingAndGlyphs" fill="currentColor" stroke="none">2026</text>
+              </g>
+              <path d="M215 41L226 22M224 57L241 51M37 164L21 180M51 173L45 189"/>
+            </g>
+            <use href="#glint" x="8" y="65" width="27" height="33"/>
+            <use href="#glint" x="159" y="154" width="63" height="65" fill="var(--lime)" stroke="currentColor" stroke-width="2.6"/>
+          </svg>
+        </div>
+        <p class="tagline">输入博客地址，回顾这一年的写作时光。</p>
+        <form id="generate" novalidate>
+          <div class="field">
+            <svg class="icon rss" aria-hidden="true"><use href="#feed"/></svg>
+            <input id="url" name="url" type="url" placeholder="输入博客地址" aria-label="输入博客地址" aria-describedby="error" autocapitalize="off" spellcheck="false" autocomplete="url" maxlength="2048" required>
+            <button id="submit" type="submit"><span>翻开 2026</span><svg class="icon"><use href="#arrow"/></svg></button>
+          </div>
+          <div role="alert" id="error" hidden></div>
+        </form>
+      </section>
+    </main>
+    <footer class="wrap foot">
+      <div class="foot-meta">
+        <span>© <span id="copyright">2026</span> Blog Wrapped</span>
+        <span class="dot" aria-hidden="true">·</span>
+        <a href="https://liudon.com" target="_blank" rel="noopener noreferrer">流动</a>
+      </div>
+      <div class="foot-links">
+        <a href="https://github.com/liudon/blog-wrapped" target="_blank" rel="noopener noreferrer" class="foot-link"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg>GitHub</a>
+        <button id="privacy" class="foot-link"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5zM8.5 12l2.4 2.4 4.6-5"/></svg>数据与隐私</button>
+      </div>
+    </footer>
+  </div>
+  <dialog id="help" aria-labelledby="help-title">
+    <button class="dismiss" aria-label="关闭"><svg class="icon"><use href="#close"/></svg></button>
+    <h2 id="help-title">数据与隐私</h2>
+    <div id="data-info">
+      <h3>按博客公开记录统计</h3>
+      <p>按北京时间划分年份，优先使用发布日期，缺失时使用更新时间。去重后统计 2026 年内有日期的文章，并尽可能结合公开正文计算准确字数。</p>
+      <h3>发布时段</h3>
+      <p>按北京时间划分七个日常时段统计发布篇数，不使用更新时间、纯日期或疑似默认零点。至少 5 篇、覆盖一半以上文章和 3 个发布日才展示发布时段。</p>
+      <h3>写作足迹</h3>
+      <p>一格代表一周，颜色越深，发文越多。从左到右逐行排列，每周从周一开始。年初和年末只统计 2026 年内的文章。</p>
+      <h3>字数与关键词</h3>
+      <p>去除 HTML 标签后统计字数，中文按字、英文按词。没有全文时使用摘要。篇幅与书籍对照受版本影响，仅作趣味参考。主题优先取分类或标签，缺失时尝试提取标题中的高频词。</p>
+      <h3>年度排名</h3>
+      <p id="rank-note">按发文篇数、写作字数和活跃周数综合计算得分，仅展示前 30% 的排名。</p>
+      <h3>隐私与缓存</h3>
+      <p>服务端仅即时抓取你提交的公开博客页面与订阅源，不写入用户数据库（边缘缓存仅用于加速同一公开博客的重复访问）。请勿提交带有私密令牌的订阅地址。</p>
+    </div>
+    <button class="confirm">知道了</button>
+  </dialog>
+  <section id="story" hidden aria-label="年度故事"></section>
+  <section id="loading" hidden aria-label="正在生成年报"></section>
+</body>
+</html>
