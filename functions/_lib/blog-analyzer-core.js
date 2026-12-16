@@ -912,11 +912,42 @@ export function extractHomepageMetadata(html, baseUrl) {
       }
     }
     if (rel.includes('icon')) {
-      const score =
-        rel.includes('apple-touch-icon') ? 4
-        : type.includes('svg') || /\.svg(?:$|\?)/i.test(resolved) ? 3
-        : type.includes('png') || type.includes('webp') || /\.(?:png|webp)(?:$|\?)/i.test(resolved) ? 2
-        : 1;
+      const isMaskIcon = rel.includes('mask-icon');
+      const isSvg = !isMaskIcon && (type.includes('svg') || /\.svg(?:$|\?)/i.test(resolved));
+      const isRaster =
+        type.includes('png') ||
+        type.includes('webp') ||
+        type.includes('jpeg') ||
+        type.includes('jpg') ||
+        /\.(?:png|webp|jpe?g)(?:$|\?)/i.test(resolved);
+      const isApple = rel.includes('apple-touch-icon');
+
+      const urlDimMatch = resolved.match(/(?:^|[-_/.])(\d{2,4})x(\d{2,4})(?:\.[a-z0-9]+)?(?:$|\?)/i);
+      const attrDimMatch = String(attrs.sizes || '').match(/(\d{2,4})x(\d{2,4})/i);
+      const dim = urlDimMatch
+        ? Math.max(Number(urlDimMatch[1]), Number(urlDimMatch[2]))
+        : attrDimMatch
+          ? Math.max(Number(attrDimMatch[1]), Number(attrDimMatch[2]))
+          : 0;
+
+      let score;
+      if (isMaskIcon) {
+        score = 0.5;
+      } else if (isSvg) {
+        score = 6;
+      } else if ((isRaster || isApple) && dim >= 96 && dim <= 220) {
+        score = 5;
+      } else if (isApple) {
+        score = 4;
+      } else if (isRaster && dim > 220) {
+        score = 3.8;
+      } else if (isRaster && (dim === 0 || dim >= 64)) {
+        score = 3;
+      } else if (isRaster && dim > 0 && dim < 64) {
+        score = 1.5;
+      } else {
+        score = 1;
+      }
       iconEntries.push({ url: resolved, score });
     }
   }

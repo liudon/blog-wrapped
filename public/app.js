@@ -10,6 +10,8 @@ const form = $('generate')
 const error = $('error')
 const help = $('help')
 const examplesSection = $('examples-section')
+const examplesSubtitle = $('examples-subtitle')
+const shuffleBtn = $('examples-shuffle')
 const gallery = $('examples')
 
 $('copyright').textContent = REPORT_YEAR
@@ -27,10 +29,16 @@ let lastFeed = null
 let controller
 let closeStory
 let examplesLoaded = false
+let showcaseNeedsRefresh = false
+let shufflingExamples = false
 let renderedExampleListKey = ''
+let currentShownBlogs = []
+let cardObserver = null
+const pendingLazySlots = new Map()
 
+const MAX_SHOWCASE_DISPLAY = 9
 const EXAMPLE_CACHE_TTL_MS = 30 * 60 * 1000
-const EXAMPLES_LIST_KEY = `bw:examples:list:v1:${REPORT_YEAR}`
+const EXAMPLES_LIST_KEY = `bw:examples:list:v2:${REPORT_YEAR}`
 const EXAMPLE_STYLES = [
   { layout: 0, palette: 0 }, // 暗黑拼贴
   { layout: 1, palette: 1 }, // 荧光绿大字
@@ -38,23 +46,30 @@ const EXAMPLE_STYLES = [
   { layout: 3, palette: 4 }, // 纸白格纸
   { layout: 0, palette: 3 }, // 电光蓝拼贴
   { layout: 2, palette: 0 }, // 暗黑画报
+  { layout: 1, palette: 2 }, // 高亮粉大字
+  { layout: 3, palette: 1 }, // 荧光绿格纸
+  { layout: 0, palette: 4 }, // 纸白拼贴
 ]
 const exampleFeeds = new Map()
 const renderedExampleCards = []
 
-function readCachedExampleList() {
+function readCachedExampleSnapshot() {
   try {
     const raw = localStorage.getItem(EXAMPLES_LIST_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed) || !parsed.length) return null
-    return parsed
+    if (!parsed || !Array.isArray(parsed.items) || !parsed.items.length) return null
+    return {
+      items: parsed.items,
+      totalShowcase: Number.isInteger(parsed.totalShowcase) ? parsed.totalShowcase : parsed.items.length,
+      openedCount: Number.isInteger(parsed.openedCount) ? parsed.openedCount : null,
+    }
   } catch {
     return null
   }
 }
 
-function writeCachedExampleList(items) {
+function writeCachedExampleSnapshot(items, { totalShowcase = 0, openedCount = null } = {}) {
   try {
     const slim = (Array.isArray(items) ? items : [])
       .filter((it) => it && typeof it.blog === 'string' && it.blog.trim())
@@ -64,8 +79,36 @@ function writeCachedExampleList(items) {
         label: typeof it.label === 'string' ? it.label.trim() : '',
       }))
     if (!slim.length) localStorage.removeItem(EXAMPLES_LIST_KEY)
-    else localStorage.setItem(EXAMPLES_LIST_KEY, JSON.stringify(slim))
+    else {
+      localStorage.setItem(
+        EXAMPLES_LIST_KEY,
+        JSON.stringify({
+          items: slim,
+          totalShowcase: Number.isInteger(totalShowcase) ? totalShowcase : slim.length,
+          openedCount: Number.isInteger(openedCount) ? openedCount : null,
+        }),
+      )
+    }
   } catch {}
+}
+
+function updateShowcaseMeta({ totalShowcase = 0, openedCount = null } = {}) {
+  if (examplesSubtitle) {
+    if (Number.isInteger(openedCount) && openedCount > 0) {
+      const strong = document.createElement('strong')
+      strong.textContent = openedCount.toLocaleString('en-US')
+      examplesSubtitle.replaceChildren(
+        '已有 ',
+        strong,
+        ` 位博主翻开了 ${REPORT_YEAR} · 点开任意一张卡片，看看这一年的完整故事。`,
+      )
+    } else {
+      examplesSubtitle.textContent = '点开任意一张卡片，看看这一年的完整故事。'
+    }
+  }
+  if (shuffleBtn) {
+    shuffleBtn.hidden = !(Number(totalShowcase) > MAX_SHOWCASE_DISPLAY)
+  }
 }
 
 function exampleCacheKey(blog) {
@@ -248,63 +291,143 @@ async function hydrateExampleCard(slot) {
   }
 }
 
-function renderExamples(items, { fromLocalSnapshot = false } = {}) {
+function renderExamples(items, { fromLocalSnapshot = false, forceReplace = false } = {}) {
   if (!examplesSection || !gallery) return
   const valid = Array.isArray(items)
-    ? items.filter((it) => it && typeof it.blog === 'string' && it.blog.trim())
+    ? items.filter((it) => it && typeof it.blog === 'string' && it.blog.trim()).slice(0, MAX_SHOWCASE_DISPLAY)
     : []
   const nextListKey = valid.map((it) => `${it.blog.trim().toLowerCase()}|${it.label || ''}`).join(',')
   if (!valid.length) {
+    cardObserver?.disconnect()
+    cardObserver = null
+    pendingLazySlots.clear()
     gallery.replaceChildren()
     renderedExampleCards.length = 0
     renderedExampleListKey = ''
+    currentShownBlogs = []
     examplesSection.hidden = true
     return
   }
-  // If we already painted the exact same ordered list from localStorage on frame 1 and all cards succeeded,
+  // If we already painted the exact same ordered list from localStorage on frame 1 and all visible cards succeeded,
   // silently refresh in-memory/localStorage feeds without tearing down the DOM or causing visual flicker.
   if (
+    !forceReplace &&
     !fromLocalSnapshot &&
     renderedExampleListKey &&
     renderedExampleListKey === nextListKey &&
     gallery.children.length === valid.length &&
-    !gallery.querySelector('.sample.is-loading, .sample.is-error')
+    !gallery.querySelector('.sample.is-loading:not([data-lazy="1"]), .sample.is-error')
   ) {
     for (const item of valid) {
-      if (item.feed && typeof item.feed === 'object' && !item.feed.pending && !item.feed.incomplete) {
+      if (item.feed && typeof item.feed === 'object') {
         const blog = item.blog.trim()
-        exampleFeeds.set(blog, item.feed)
-        writeCachedExampleFeed(blog, item.feed)
+        const pendingSlot = pendingLazySlots.get(blog.toLowerCase())
+        if (pendingSlot) pendingSlot.embeddedFeed = item.feed
+        if (!item.feed.pending && !item.feed.incomplete) {
+          exampleFeeds.set(blog, item.feed)
+          writeCachedExampleFeed(blog, item.feed)
+        }
       }
     }
     return
   }
 
+  cardObserver?.disconnect()
+  cardObserver = null
+  pendingLazySlots.clear()
   gallery.replaceChildren()
   renderedExampleCards.length = 0
   renderedExampleListKey = nextListKey
+  currentShownBlogs = valid.map((it) => it.blog.trim())
   gallery.dataset.count = String(valid.length)
   const slots = valid.map((item, i) => buildExampleCard(item, i))
   const frag = document.createDocumentFragment()
   for (const slot of slots) frag.appendChild(slot.card)
   gallery.appendChild(frag)
   examplesSection.hidden = false
-  for (const slot of slots) hydrateExampleCard(slot)
+
+  // Lazy-draw canvases outside the initial viewport to keep 9-card mobile rendering smooth
+  if (typeof IntersectionObserver !== 'undefined' && slots.length > 4) {
+    const slotByCard = new Map()
+    cardObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue
+          const slot = slotByCard.get(entry.target)
+          if (!slot) continue
+          slotByCard.delete(entry.target)
+          pendingLazySlots.delete(slot.blog.toLowerCase())
+          delete slot.card.dataset.lazy
+          cardObserver?.unobserve(entry.target)
+          hydrateExampleCard(slot)
+        }
+      },
+      { rootMargin: '260px 0px' },
+    )
+    for (let i = 0; i < slots.length; i += 1) {
+      if (i < 4) {
+        hydrateExampleCard(slots[i])
+      } else {
+        slots[i].card.dataset.lazy = '1'
+        slotByCard.set(slots[i].card, slots[i])
+        pendingLazySlots.set(slots[i].blog.toLowerCase(), slots[i])
+        cardObserver.observe(slots[i].card)
+      }
+    }
+  } else {
+    for (const slot of slots) hydrateExampleCard(slot)
+  }
+}
+
+async function shuffleExamples() {
+  if (!shuffleBtn || shufflingExamples) return
+  shufflingExamples = true
+  shuffleBtn.disabled = true
+  shuffleBtn.setAttribute('aria-busy', 'true')
+  try {
+    const params = new URLSearchParams({ mode: 'random' })
+    if (currentShownBlogs.length) params.set('exclude', currentShownBlogs.join(','))
+    const res = await fetch(`/api/config?${params.toString()}`, {
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+    })
+    if (!res.ok) return
+    const payload = await res.json()
+    updateShowcaseMeta({
+      totalShowcase: payload?.totalShowcase,
+      openedCount: payload?.openedCount,
+    })
+    if (Array.isArray(payload?.examples) && payload.examples.length) {
+      renderExamples(payload.examples, { forceReplace: true })
+    }
+  } catch {
+    // Keep existing cards visible if shuffle request fails
+  } finally {
+    shufflingExamples = false
+    shuffleBtn.disabled = false
+    shuffleBtn.removeAttribute('aria-busy')
+  }
+}
+
+if (shuffleBtn) {
+  shuffleBtn.onclick = () => shuffleExamples()
 }
 
 async function loadExamples({ force = false } = {}) {
   if ((!force && examplesLoaded) || !examplesSection || !gallery) return
   examplesLoaded = true
+  showcaseNeedsRefresh = false
 
-  // Instant 0ms first-frame paint on repeat visits using cached list + feeds while /api/config refreshes in parallel
+  // Instant 0ms first-frame paint on repeat visits using cached snapshot while /api/config refreshes in parallel
   if (!force) {
-    const cachedList = readCachedExampleList()
-    if (cachedList?.length) {
-      const hydratedLocal = cachedList.map((it) => {
+    const snapshot = readCachedExampleSnapshot()
+    if (snapshot?.items?.length) {
+      const hydratedLocal = snapshot.items.map((it) => {
         const feed = readCachedExampleFeed(it.blog)
         return feed ? { ...it, feed } : it
       })
       if (hydratedLocal.some((it) => it.feed)) {
+        updateShowcaseMeta(snapshot)
         renderExamples(hydratedLocal, { fromLocalSnapshot: true })
       }
     }
@@ -325,8 +448,17 @@ async function loadExamples({ force = false } = {}) {
       if (!res.ok) return
       payload = await res.json()
     }
-    writeCachedExampleList(payload?.examples)
-    renderExamples(payload?.examples)
+    const meta = {
+      totalShowcase: Number.isInteger(payload?.totalShowcase)
+        ? payload.totalShowcase
+        : Array.isArray(payload?.examples)
+          ? payload.examples.length
+          : 0,
+      openedCount: Number.isInteger(payload?.openedCount) ? payload.openedCount : null,
+    }
+    updateShowcaseMeta(meta)
+    writeCachedExampleSnapshot(payload?.examples, meta)
+    renderExamples(payload?.examples, { forceReplace: force })
   } catch {
     // Optional UI enhancement: fail silently if config endpoint is unavailable
   }
@@ -385,6 +517,7 @@ function present(result, { push = true, replace = false, fromShareLink = false, 
       if (lastFeed) lastFeed.showcased = Boolean(showcased)
       try { localStorage.removeItem(EXAMPLES_LIST_KEY) } catch {}
       examplesLoaded = false
+      showcaseNeedsRefresh = true
       renderedExampleListKey = ''
     },
   })
@@ -416,7 +549,7 @@ function syncRoute() {
   } else if (location.hash.startsWith('#demo')) {
     history.replaceState(null, '', location.pathname)
   }
-  loadExamples()
+  loadExamples({ force: showcaseNeedsRefresh })
 }
 window.addEventListener('popstate', syncRoute)
 

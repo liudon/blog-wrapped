@@ -108,9 +108,17 @@
     </main>
     <section class="wrap examples" id="examples-section" hidden aria-labelledby="examples-title">
       <div class="example-heading">
-        <span class="example-eyebrow">2026 年度报告</span>
-        <h2 id="examples-title"><svg aria-hidden="true"><use href="#star"/></svg>看看大家的 2026</h2>
-        <p>点开任意一张卡片，看看这一年的完整故事。</p>
+        <div class="example-heading-row">
+          <div class="example-heading-copy">
+            <span class="example-eyebrow">2026 年度报告</span>
+            <h2 id="examples-title"><svg aria-hidden="true"><use href="#star"/></svg>看看大家的 2026</h2>
+          </div>
+          <button type="button" id="examples-shuffle" class="example-shuffle" hidden aria-label="随机换一批博客卡片">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
+            <span>换一批</span>
+          </button>
+        </div>
+        <p id="examples-subtitle">点开任意一张卡片，看看这一年的完整故事。</p>
       </div>
       <div id="examples"></div>
     </section>
@@ -141,7 +149,7 @@
       <h3>年度排名</h3>
       <p id="rank-note">按发文篇数、写作字数和活跃周数综合计算得分，仅展示前 30% 的排名。</p>
       <h3>隐私与缓存</h3>
-      <p>服务端仅即时抓取你提交的公开博客页面与订阅源，边缘与 KV 缓存仅用于加速 24 小时内的重复访问。仅当你主动点击「展示到首页」时，公开博客地址才会短暂出现在首页最近列表中（最多保留 7 天并随新提交滚动替换，可随时点击撤下）。请勿提交带有私密令牌的订阅地址。</p>
+      <p>服务端仅即时抓取你提交的公开博客页面与订阅源，边缘与 KV 缓存仅用于加速 24 小时内的重复访问。仅当你主动点击「展示到首页」时，公开博客地址才会短暂出现在首页最近列表中（最多保留 30 天并随新提交滚动替换，可随时点击撤下）。请勿提交带有私密令牌的订阅地址。</p>
     </div>
     <button class="confirm">知道了</button>
   </dialog>

@@ -1,11 +1,13 @@
 /**
  * Cloudflare Pages Function & Workers handler:
- *   GET /api/config
+ *   GET /api/config[?mode=random&exclude=blog1,blog2]
  *
- * Exposes public runtime UI configuration (`EXAMPLE_BLOGS` pinned first + opted-in recent
- * blogs from `env.WRAPPED_CACHE` KV filling up to 6 cards), caches the composed response
- * in Cloudflare Edge Cache (`caches.default`, 60s) for ~5ms TTFB, merges cached follow-up
- * batches server-side, and strips non-2026 posts to keep payload compact.
+ * Exposes public runtime UI configuration:
+ *  - Default mode: pinned `EXAMPLE_BLOGS` first + newest opted-in recent blogs from
+ *    `env.WRAPPED_CACHE` KV up to 9 cards, cached in Edge Cache (`caches.default`, 60s).
+ *  - Random mode (`?mode=random`): picks 9 random blogs across the ENTIRE showcase pool
+ *    (pinned + all opted-in recent blogs together), preferring unseen blogs not in `exclude`.
+ *  - Also returns `totalShowcase` (pool size) and `openedCount` (deduplicated 2026 blog count).
  */
 
 import { analyzeBlogCore, canonicalBlogCacheKey, DEFAULT_ANALYZE_LIMITS, normalizeBlogUrl } from '../_lib/blog-analyzer-core.js';
@@ -16,6 +18,7 @@ import {
   hydrateFeedFromPersistentBatches,
   MAX_SHOWCASE_CARDS,
   normalizeSiteDomain,
+  readOpenedBlogsCount,
   readPersistentReport,
   readRecentBlogs,
   slimFeedForYear,
@@ -24,6 +27,17 @@ import {
 import { buildPublicConfig, isBlockedBlog, parseBlockedBlogs } from '../_lib/site-config.js';
 
 const REPORT_YEAR = 2026;
+
+function shuffleArray(list) {
+  const arr = list.slice();
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
 
 function toClientConfigResponse(body, cacheable) {
   return new Response(body, {
@@ -38,12 +52,12 @@ function toClientConfigResponse(body, cacheable) {
   });
 }
 
-async function prepareEmbeddedFeed(rawFeed, { siteDomain, signingSecret, kvStore }) {
+async function prepareEmbeddedFeed(rawFeed, { siteDomain, signingSecret, kvStore, reportYear }) {
   if (!rawFeed) return { feed: null, mergedNow: false };
   const hadPending = Boolean(rawFeed.pending);
   const hydrated = await hydrateFeedFromPersistentBatches(rawFeed, kvStore);
   const mergedNow = hadPending && !hydrated.pending;
-  const slimmed = slimFeedForYear(hydrated, REPORT_YEAR);
+  const slimmed = slimFeedForYear(hydrated, reportYear);
   const withDomain = siteDomain ? { ...slimmed, serviceDomain: siteDomain } : slimmed;
   if (!withDomain.pending) return { feed: withDomain, mergedNow, fullMerged: hydrated };
   if (!hasValidSigningSecret(signingSecret)) return { feed: null, mergedNow: false };
@@ -51,159 +65,228 @@ async function prepareEmbeddedFeed(rawFeed, { siteDomain, signingSecret, kvStore
   return { feed: { ...withDomain, pending: signedPending }, mergedNow: false };
 }
 
-export async function onRequestGet(context) {
-  const { request, env, waitUntil } = context || {};
-  const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
-  const origin = request?.url ? new URL(request.url).origin : 'https://localhost';
-  const configCacheKey = new Request(new URL(CONFIG_EDGE_CACHE_PATH, origin).href, { method: 'GET' });
-
-  // Fast L1 Edge Cache hit (~2-5ms TTFB without sequential KV round-trips)
-  if (edgeCache) {
-    try {
-      const edgeHit = await edgeCache.match(configCacheKey);
-      if (edgeHit) return toClientConfigResponse(edgeHit.body, true);
-    } catch {}
-  }
-
+export async function buildConfigPayload({
+  env = {},
+  kvStore = env?.WRAPPED_CACHE || null,
+  edgeCache = null,
+  origin = 'https://localhost',
+  waitUntil = null,
+  signingSecret = env?.BATCH_SIGNING_SECRET,
+  mode = 'default',
+  excludeKeys = [],
+  reportYear = REPORT_YEAR,
+  scheduleRefresh = null,
+} = {}) {
   const base = buildPublicConfig(env);
   const blocked = parseBlockedBlogs(env?.BLOCKED_BLOGS);
   const siteDomain = normalizeSiteDomain(env?.SITE_DOMAIN || '');
-  const signingSecret = env?.BATCH_SIGNING_SECRET;
-  const kvStore = env?.WRAPPED_CACHE || null;
 
   let scheduledRefresh = false;
-  let allEmbedded = base.examples.length > 0;
+  let allEmbedded = true;
   let hasSignedPending = false;
 
-  const pinnedKeys = new Set(base.examples.map((it) => it.blog.toLowerCase()));
+  const pinnedCandidates = base.examples.map((item) => ({ ...item, pinned: true }));
+  const pinnedKeys = new Set(pinnedCandidates.map((it) => it.blog.toLowerCase()));
 
-  // 1. Hydrate pinned EXAMPLE_BLOGS first
-  const pinnedExamples = await Promise.all(
-    base.examples.map(async (item) => {
-      let normalizedUrl = '';
-      let canonicalKey = '';
-      try {
-        normalizedUrl = normalizeBlogUrl(item.blog);
-        canonicalKey = canonicalBlogCacheKey(normalizedUrl);
-      } catch {
-        allEmbedded = false;
-        return item;
-      }
+  const [recentRaw, openedCount] = await Promise.all([
+    kvStore ? readRecentBlogs(kvStore, reportYear) : Promise.resolve([]),
+    kvStore ? readOpenedBlogsCount(kvStore, reportYear, { waitUntil }) : Promise.resolve(null),
+  ]);
 
-      let cachedFeed = null;
+  const recentCandidates = recentRaw
+    .filter((r) => !pinnedKeys.has(r.blog.toLowerCase()) && !isBlockedBlog(r.blog, blocked))
+    .map((entry) => ({
+      blog: entry.blog,
+      host: entry.host || '',
+      label: '',
+      recent: true,
+    }));
 
-      if (kvStore) {
-        const hit = await readPersistentReport(kvStore, canonicalKey, REPORT_YEAR);
-        if (hit?.report?.wrappedFeed) {
-          const prepared = await prepareEmbeddedFeed(hit.report.wrappedFeed, { siteDomain, signingSecret, kvStore });
-          cachedFeed = prepared.feed;
-          // Persist newly merged multi-batch feed back into KV (preserving original savedAt TTL)
-          // so subsequent KV reads finish in 1 single read without re-merging batches
-          if (prepared.mergedNow && prepared.fullMerged) {
-            const writeMerged = writePersistentReport(
-              kvStore,
-              canonicalKey,
-              REPORT_YEAR,
-              { ...hit.report, wrappedFeed: prepared.fullMerged },
-              hit.savedAt || Date.now(),
-            );
-            if (waitUntil) waitUntil(writeMerged);
-            else await writeMerged;
-          }
-          if (hit.stale && !scheduledRefresh && waitUntil) {
-            scheduledRefresh = true;
-            waitUntil(
-              analyzeBlogCore(normalizedUrl, { year: REPORT_YEAR, ...DEFAULT_ANALYZE_LIMITS })
-                .then((fresh) => {
-                  if (!hasPhase1BlockedArticles(fresh)) {
-                    return writePersistentReport(kvStore, canonicalKey, REPORT_YEAR, fresh);
-                  }
-                })
-                .catch(() => {}),
-            );
-          }
-        }
-      }
-
-      if (!cachedFeed && edgeCache) {
-        try {
-          const cacheKeyUrl = new URL('/api/report', origin);
-          cacheKeyUrl.searchParams.set('url', canonicalKey);
-          const matched = await edgeCache.match(new Request(cacheKeyUrl.href, { method: 'GET' }));
-          if (matched) {
-            const data = await matched.json();
-            if (data?.report?.wrappedFeed) {
-              const prepared = await prepareEmbeddedFeed(data.report.wrappedFeed, { siteDomain, signingSecret, kvStore });
-              cachedFeed = prepared.feed;
+  const triggerStaleRefresh = (normalizedUrl, canonicalKey) => {
+    if (scheduledRefresh) return;
+    if (typeof scheduleRefresh === 'function') {
+      scheduledRefresh = true;
+      scheduleRefresh(normalizedUrl, canonicalKey, reportYear);
+      return;
+    }
+    if (waitUntil && kvStore) {
+      scheduledRefresh = true;
+      waitUntil(
+        analyzeBlogCore(normalizedUrl, { year: reportYear, ...DEFAULT_ANALYZE_LIMITS })
+          .then((fresh) => {
+            if (!hasPhase1BlockedArticles(fresh)) {
+              return writePersistentReport(kvStore, canonicalKey, reportYear, fresh);
             }
-          }
-        } catch {}
-      }
+          })
+          .catch(() => {}),
+      );
+    }
+  };
 
-      if (!cachedFeed) allEmbedded = false;
-      if (cachedFeed?.pending) hasSignedPending = true;
-      return cachedFeed ? { ...item, pinned: true, feed: cachedFeed } : { ...item, pinned: true };
-    }),
-  );
+  const hydrateCandidate = async (candidate) => {
+    let normalizedUrl = '';
+    let canonicalKey = '';
+    try {
+      normalizedUrl = normalizeBlogUrl(candidate.blog);
+      canonicalKey = canonicalBlogCacheKey(normalizedUrl);
+    } catch {
+      if (candidate.pinned) allEmbedded = false;
+      return candidate.pinned ? { ...candidate } : null;
+    }
 
-  // 2. Append opted-in recent blogs from KV to fill up to MAX_SHOWCASE_CARDS (only warm KV entries!)
-  const recentExamples = [];
-  const slotsRemaining = Math.max(0, MAX_SHOWCASE_CARDS - pinnedExamples.length);
-  if (kvStore && slotsRemaining > 0) {
-    const recentList = await readRecentBlogs(kvStore, REPORT_YEAR);
-    const candidates = recentList.filter(
-      (r) => !pinnedKeys.has(r.blog.toLowerCase()) && !isBlockedBlog(r.blog, blocked),
-    );
-    for (const entry of candidates) {
-      if (recentExamples.length >= slotsRemaining) break;
-      try {
-        const normalizedUrl = normalizeBlogUrl(entry.blog);
-        const canonicalKey = canonicalBlogCacheKey(normalizedUrl);
-        const hit = await readPersistentReport(kvStore, canonicalKey, REPORT_YEAR);
-        if (!hit?.report?.wrappedFeed) continue;
-        const prepared = await prepareEmbeddedFeed(hit.report.wrappedFeed, { siteDomain, signingSecret, kvStore });
-        const feed = prepared.feed;
-        if (!feed) continue;
+    let cachedFeed = null;
+
+    if (kvStore) {
+      const hit = await readPersistentReport(kvStore, canonicalKey, reportYear);
+      if (hit?.report?.wrappedFeed) {
+        const prepared = await prepareEmbeddedFeed(hit.report.wrappedFeed, {
+          siteDomain,
+          signingSecret,
+          kvStore,
+          reportYear,
+        });
+        cachedFeed = prepared.feed;
         if (prepared.mergedNow && prepared.fullMerged) {
           const writeMerged = writePersistentReport(
             kvStore,
             canonicalKey,
-            REPORT_YEAR,
+            reportYear,
             { ...hit.report, wrappedFeed: prepared.fullMerged },
             hit.savedAt || Date.now(),
           );
           if (waitUntil) waitUntil(writeMerged);
           else await writeMerged;
         }
-        if (hit.stale && !scheduledRefresh && waitUntil) {
-          scheduledRefresh = true;
-          waitUntil(
-            analyzeBlogCore(normalizedUrl, { year: REPORT_YEAR, ...DEFAULT_ANALYZE_LIMITS })
-              .then((fresh) => {
-                if (!hasPhase1BlockedArticles(fresh)) {
-                  return writePersistentReport(kvStore, canonicalKey, REPORT_YEAR, fresh);
-                }
-              })
-              .catch(() => {}),
-          );
+        if (hit.stale) triggerStaleRefresh(normalizedUrl, canonicalKey);
+      }
+    }
+
+    if (!cachedFeed && candidate.pinned && edgeCache) {
+      try {
+        const cacheKeyUrl = new URL('/api/report', origin);
+        cacheKeyUrl.searchParams.set('url', canonicalKey);
+        const matched = await edgeCache.match(new Request(cacheKeyUrl.href, { method: 'GET' }));
+        if (matched) {
+          const data = await matched.json();
+          if (data?.report?.wrappedFeed) {
+            const prepared = await prepareEmbeddedFeed(data.report.wrappedFeed, {
+              siteDomain,
+              signingSecret,
+              kvStore,
+              reportYear,
+            });
+            cachedFeed = prepared.feed;
+          }
         }
-        if (feed.pending) hasSignedPending = true;
-        recentExamples.push({
-          blog: entry.blog,
-          host: entry.host || new URL(normalizedUrl).host.toLowerCase(),
-          label: '',
-          recent: true,
-          feed,
-        });
       } catch {}
     }
+
+    if (!cachedFeed) {
+      if (candidate.pinned) {
+        allEmbedded = false;
+        return { ...candidate };
+      }
+      return null;
+    }
+
+    if (cachedFeed.pending) hasSignedPending = true;
+    const host = candidate.host || new URL(normalizedUrl).host.toLowerCase();
+    return { ...candidate, host, feed: cachedFeed };
+  };
+
+  const hydrateFromQueue = async (queue, limit) => {
+    const collected = [];
+    let skippedMissing = 0;
+    let cursor = 0;
+    while (collected.length < limit && cursor < queue.length) {
+      const needed = limit - collected.length;
+      const batch = queue.slice(cursor, cursor + needed);
+      cursor += batch.length;
+      const results = await Promise.all(batch.map(hydrateCandidate));
+      for (const item of results) {
+        if (item) collected.push(item);
+        else skippedMissing += 1;
+      }
+    }
+    return { items: collected.slice(0, limit), skippedMissing };
+  };
+
+  const allPool = [...pinnedCandidates, ...recentCandidates];
+  let examples = [];
+  let skippedMissing = 0;
+
+  if (mode === 'random' && allPool.length > 0) {
+    const excludeSet = new Set(
+      (Array.isArray(excludeKeys) ? excludeKeys : [])
+        .map((k) => String(k || '').trim().toLowerCase())
+        .filter(Boolean),
+    );
+    const unseen = shuffleArray(allPool.filter((c) => !excludeSet.has(c.blog.toLowerCase())));
+    const seen = shuffleArray(allPool.filter((c) => excludeSet.has(c.blog.toLowerCase())));
+    const queue = [...unseen, ...seen];
+    const hydrated = await hydrateFromQueue(queue, MAX_SHOWCASE_CARDS);
+    skippedMissing = hydrated.skippedMissing;
+    examples = shuffleArray(hydrated.items);
+  } else {
+    const pinnedHydrated = await Promise.all(pinnedCandidates.slice(0, MAX_SHOWCASE_CARDS).map(hydrateCandidate));
+    const pinnedClean = pinnedHydrated.filter(Boolean);
+    const slotsRemaining = Math.max(0, MAX_SHOWCASE_CARDS - pinnedClean.length);
+    let recentClean = [];
+    if (slotsRemaining > 0 && recentCandidates.length > 0) {
+      const hydrated = await hydrateFromQueue(recentCandidates, slotsRemaining);
+      recentClean = hydrated.items;
+      skippedMissing = hydrated.skippedMissing;
+    }
+    examples = [...pinnedClean, ...recentClean];
   }
 
-  const examples = [...pinnedExamples, ...recentExamples];
+  const totalShowcase = Math.max(examples.length, allPool.length - skippedMissing);
   if (examples.length === 0) allEmbedded = true;
-  const cacheable = examples.length === 0 || (allEmbedded && !hasSignedPending);
+  const cacheable = mode !== 'random' && (examples.length === 0 || (allEmbedded && !hasSignedPending));
 
-  const jsonBody = JSON.stringify({ examples });
+  return {
+    payload: {
+      examples,
+      totalShowcase,
+      openedCount,
+    },
+    cacheable,
+  };
+}
+
+export async function onRequestGet(context) {
+  const { request, env, waitUntil } = context || {};
+  const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+  const parsedUrl = request?.url ? new URL(request.url) : new URL('https://localhost/api/config');
+  const origin = parsedUrl.origin;
+  const mode = parsedUrl.searchParams.get('mode') === 'random' ? 'random' : 'default';
+  const excludeKeys = (parsedUrl.searchParams.get('exclude') || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 20);
+  const configCacheKey = new Request(new URL(CONFIG_EDGE_CACHE_PATH, origin).href, { method: 'GET' });
+
+  // Fast L1 Edge Cache hit for default view (~2-5ms TTFB without KV round-trips)
+  if (mode !== 'random' && edgeCache) {
+    try {
+      const edgeHit = await edgeCache.match(configCacheKey);
+      if (edgeHit) return toClientConfigResponse(edgeHit.body, true);
+    } catch {}
+  }
+
+  const { payload, cacheable } = await buildConfigPayload({
+    env,
+    kvStore: env?.WRAPPED_CACHE || null,
+    edgeCache,
+    origin,
+    waitUntil,
+    mode,
+    excludeKeys,
+    reportYear: REPORT_YEAR,
+  });
+
+  const jsonBody = JSON.stringify(payload);
   if (cacheable && edgeCache) {
     const edgeResponse = new Response(jsonBody, {
       status: 200,

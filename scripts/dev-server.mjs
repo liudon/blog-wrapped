@@ -16,18 +16,16 @@ import {
   addRecentBlog,
   computeBatchCacheHash,
   hasPhase1BlockedArticles,
-  hydrateFeedFromPersistentBatches,
-  MAX_SHOWCASE_CARDS,
   normalizeSiteDomain,
   readPersistentBatch,
   readPersistentReport,
   readRecentBlogs,
   removeRecentBlog,
   REPORT_FRESH_TTL_MS,
-  slimFeedForYear,
   writePersistentBatch,
   writePersistentReport,
 } from '../functions/_lib/report-cache.js';
+import { buildConfigPayload } from '../functions/api/config.js';
 import {
   buildPublicConfig,
   isBlockedBlog,
@@ -66,6 +64,30 @@ function diskFilePath(key) {
   return path.join(CACHE_DIR, `${hash}.json`);
 }
 
+const KEYS_INDEX_FILE = path.join(CACHE_DIR, '_keys.json');
+
+function readDiskKeysIndex() {
+  try {
+    if (!fs.existsSync(KEYS_INDEX_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(KEYS_INDEX_FILE, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function recordDiskKey(key) {
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    const index = readDiskKeysIndex();
+    if (index[key]) return;
+    index[key] = 1;
+    const tmp = `${KEYS_INDEX_FILE}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(index), 'utf8');
+    fs.renameSync(tmp, KEYS_INDEX_FILE);
+  } catch {}
+}
+
 const diskReportStore = {
   async get(key) {
     try {
@@ -83,7 +105,15 @@ const diskReportStore = {
       const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
       fs.writeFileSync(tmp, value, 'utf8');
       fs.renameSync(tmp, file);
+      recordDiskKey(key);
     } catch {}
+  },
+  async list({ prefix = '' } = {}) {
+    const index = readDiskKeysIndex();
+    const keys = Object.keys(index)
+      .filter((name) => name.startsWith(prefix))
+      .map((name) => ({ name }));
+    return { keys, list_complete: true };
   },
 };
 
@@ -510,42 +540,23 @@ const server = http.createServer((req, res) => {
       sendJson(res, 405, { error: '仅支持 GET 请求' });
       return;
     }
-    const base = buildPublicConfig(process.env);
-    const blocked = parseBlockedBlogs(process.env.BLOCKED_BLOGS);
-    const pinnedKeys = new Set(base.examples.map((it) => it.blog.toLowerCase()));
-    const hydrateItem = async (item, extra = {}) => {
-      try {
-        const normalizedUrl = normalizeBlogUrl(item.blog);
-        const canonicalKey = canonicalBlogCacheKey(normalizedUrl);
-        const hit = await readPersistentReport(diskReportStore, canonicalKey, 2026);
-        if (hit?.report?.wrappedFeed) {
-          if (hit.stale) scheduleBackgroundRefresh(normalizedUrl, canonicalKey, 2026);
-          const mergedFeed = await hydrateFeedFromPersistentBatches(hit.report.wrappedFeed, diskReportStore);
-          const slimmed = slimFeedForYear(mergedFeed, 2026);
-          const signedReport = await attachSignedPending({ ...hit.report, wrappedFeed: slimmed });
-          return { ...item, ...extra, feed: signedReport.wrappedFeed };
-        }
-      } catch {}
-      return { ...item, ...extra };
-    };
-    (async () => {
-      const pinned = await Promise.all(base.examples.map((item) => hydrateItem(item, { pinned: true })));
-      const recent = [];
-      const slots = Math.max(0, MAX_SHOWCASE_CARDS - pinned.length);
-      if (slots > 0) {
-        const list = await readRecentBlogs(diskReportStore, 2026);
-        for (const entry of list) {
-          if (recent.length >= slots) break;
-          if (pinnedKeys.has(entry.blog.toLowerCase()) || isBlockedBlog(entry.blog, blocked)) continue;
-          const hydrated = await hydrateItem(
-            { blog: entry.blog, host: entry.host, label: '' },
-            { recent: true },
-          );
-          if (hydrated.feed) recent.push(hydrated);
-        }
-      }
-      sendJson(res, 200, { examples: [...pinned, ...recent] });
-    })().catch(() => sendJson(res, 200, base));
+    const mode = parsed.searchParams.get('mode') === 'random' ? 'random' : 'default';
+    const excludeKeys = (parsed.searchParams.get('exclude') || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 20);
+    buildConfigPayload({
+      env: process.env,
+      kvStore: diskReportStore,
+      signingSecret: SIGNING_SECRET,
+      mode,
+      excludeKeys,
+      reportYear: 2026,
+      scheduleRefresh: scheduleBackgroundRefresh,
+    })
+      .then(({ payload }) => sendJson(res, 200, payload))
+      .catch(() => sendJson(res, 200, { ...buildPublicConfig(process.env), totalShowcase: 0, openedCount: null }));
     return;
   }
 

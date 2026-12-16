@@ -11,11 +11,13 @@ import { canonicalizeBatchItems } from './batch-token.js';
 export const REPORT_CACHE_VERSION = 'v6';
 export const REPORT_FRESH_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours fresh
 export const REFRESH_COOLDOWN_MS = 60 * 1000; // 60s anti-spam cooldown for forced refresh=1
-export const REPORT_STALE_TTL_SECONDS = 7 * 24 * 60 * 60; // Keep 7 days for stale-while-revalidate
-export const RECENT_TTL_MS = 7 * 24 * 60 * 60 * 1000; // Rolling 7-day retention for opted-in recent showcase
-export const MAX_SHOWCASE_CARDS = 6;
-export const MAX_RECENT_STORED = 12;
-export const CONFIG_EDGE_CACHE_PATH = '/_cache/config/v1';
+export const REPORT_STALE_TTL_SECONDS = 30 * 24 * 60 * 60; // Keep 30 days to match showcase wall retention
+export const RECENT_TTL_MS = 30 * 24 * 60 * 60 * 1000; // Rolling 30-day retention for opted-in recent showcase
+export const MAX_SHOWCASE_CARDS = 9;
+export const MAX_RECENT_STORED = 80;
+export const OPENED_TTL_SECONDS = 365 * 24 * 60 * 60; // Keep 1 year so opened-blog count never drops
+export const OPENED_SYNC_INTERVAL_MS = 15 * 60 * 1000; // Sync KV key list at most once per 15 min
+export const CONFIG_EDGE_CACHE_PATH = '/_cache/config/v2';
 
 /**
  * Strip non-target-year posts from a wrappedFeed before embedding into `/api/config`
@@ -328,4 +330,93 @@ export async function removeRecentBlog(store, year, blog, now = Date.now()) {
     expirationTtl: Math.floor(RECENT_TTL_MS / 1000),
   });
   return next;
+}
+
+export function openedStoreKey(year) {
+  return `opened:${REPORT_CACHE_VERSION}:${year}`;
+}
+
+async function listReportBlogKeys(store, year, maxPages = 10) {
+  if (!store || typeof store.list !== 'function') return [];
+  const prefix = `report:${REPORT_CACHE_VERSION}:${year}:`;
+  const found = [];
+  let cursor;
+  for (let page = 0; page < maxPages; page += 1) {
+    const res = await store.list(cursor ? { prefix, cursor } : { prefix });
+    const keys = Array.isArray(res?.keys) ? res.keys : [];
+    for (const entry of keys) {
+      const name = typeof entry === 'string' ? entry : entry?.name;
+      if (typeof name === 'string' && name.startsWith(prefix)) {
+        const slug = name.slice(prefix.length).trim().toLowerCase();
+        if (slug) found.push(slug);
+      }
+    }
+    if (!res || res.list_complete || !res.cursor) break;
+    cursor = res.cursor;
+  }
+  return found;
+}
+
+/**
+ * Maintains a monotonic, deduplicated set of unique blogs that opened their annual report in `year`.
+ * Uses periodic `store.list()` union against `report:<ver>:<year>:*` (at most once per 15 min)
+ * so:
+ *  - `/api/report` pays ZERO extra KV writes
+ *  - historical blogs from before deployment are automatically backfilled on first read
+ *  - revisiting the same blog after report cache expiration NEVER double-counts it
+ */
+export async function readOpenedBlogsCount(store, year, { waitUntil = null, now = Date.now() } = {}) {
+  if (!store || typeof store.get !== 'function') return null;
+
+  let existing = null;
+  try {
+    const raw = await store.get(openedStoreKey(year));
+    if (raw) {
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (parsed && Array.isArray(parsed.blogs)) {
+        existing = {
+          syncedAt: Number(parsed.syncedAt || 0),
+          blogs: parsed.blogs.filter((b) => typeof b === 'string' && b.trim()),
+        };
+      }
+    }
+  } catch {
+    existing = null;
+  }
+
+  const needsSync = !existing || now - existing.syncedAt >= OPENED_SYNC_INTERVAL_MS;
+
+  const runSync = async () => {
+    if (typeof store.list !== 'function' || typeof store.put !== 'function') {
+      return existing ? existing.blogs.length : null;
+    }
+    try {
+      const discovered = await listReportBlogKeys(store, year);
+      const merged = new Set((existing?.blogs || []).map((b) => b.toLowerCase()));
+      for (const b of discovered) merged.add(b);
+      const blogs = [...merged];
+      await store.put(openedStoreKey(year), JSON.stringify({ syncedAt: now, blogs }), {
+        expirationTtl: OPENED_TTL_SECONDS,
+      });
+      return blogs.length;
+    } catch {
+      return existing ? existing.blogs.length : null;
+    }
+  };
+
+  if (!needsSync) {
+    return existing.blogs.length;
+  }
+
+  // First-ever read: await backfill immediately so the very first response shows the true count.
+  if (!existing) {
+    return runSync();
+  }
+
+  // Subsequent 15-min refresh: run in background when `waitUntil` is available for 0ms added TTFB.
+  if (waitUntil) {
+    waitUntil(runSync());
+    return existing.blogs.length;
+  }
+  return runSync();
 }

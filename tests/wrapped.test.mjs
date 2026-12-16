@@ -11,6 +11,7 @@ import {
   COHORT_ANALYZE_LIMITS,
   DEFAULT_ANALYZE_LIMITS,
   extractArticleMetadata,
+  extractHomepageMetadata,
   fetchArticleBatchCore,
   inspectArticleBody,
   mergeFeedAndSearchItems,
@@ -25,7 +26,10 @@ import { onRequestGet as reportHandler } from '../functions/api/report.js';
 import { onRequestPost as showcaseHandler } from '../functions/api/showcase.js';
 import { parseExampleBlogs } from '../functions/_lib/site-config.js';
 import {
+  addRecentBlog,
   computeBatchCacheHash,
+  OPENED_SYNC_INTERVAL_MS,
+  readOpenedBlogsCount,
   readPersistentReport,
   REFRESH_COOLDOWN_MS,
   REPORT_FRESH_TTL_MS,
@@ -1838,7 +1842,7 @@ test('worker.js entrypoint routes /api/report, /api/articles, and static assets 
   // /api/config routing + EXAMPLE_BLOGS runtime parsing
   const rCfgEmpty = await worker.fetch(new Request('https://wrapped.example/api/config'), {}, { waitUntil() {} });
   assert.equal(rCfgEmpty.status, 200);
-  assert.deepEqual(await rCfgEmpty.json(), { examples: [] });
+  assert.deepEqual(await rCfgEmpty.json(), { examples: [], totalShowcase: 0, openedCount: null });
 
   const rCfgMethod = await worker.fetch(new Request('https://wrapped.example/api/config', { method: 'POST' }), {}, { waitUntil() {} });
   assert.equal(rCfgMethod.status, 405);
@@ -1856,6 +1860,8 @@ test('worker.js entrypoint routes /api/report, /api/articles, and static assets 
       { blog: 'yufm.com', host: 'yufm.com', label: '', pinned: true },
       { blog: 'https://sub.example.org/blog/', host: 'sub.example.org', label: '博客', pinned: true },
     ],
+    totalShowcase: 3,
+    openedCount: null,
   });
 
   // Direct Pages Function handler + max 12 cap
@@ -1868,6 +1874,8 @@ test('worker.js entrypoint routes /api/report, /api/articles, and static assets 
       { blog: 'liudon.com', host: 'liudon.com', label: '', pinned: true },
       { blog: 'yufm.com', host: 'yufm.com', label: '', pinned: true },
     ],
+    totalShowcase: 2,
+    openedCount: null,
   });
 
   // Persistent 24h KV cache: /api/config embeds warm feeds directly & /api/report serves L2 KV hit
@@ -2205,4 +2213,115 @@ test('mergeFeedAndSearchItems preserves meaningful query-param URLs while still 
   const hello = merged.items.find((it) => it.title === '带跟踪参数的文章');
   assert.equal(hello.wordCount, 1200);
   assert.deepEqual(hello.categories, ['技术']);
+});
+
+test('/api/config returns 9 default cards, randomizes across full pool with exclude preference, and tracks deduplicated openedCount monotonically', async () => {
+  const kvMap = new Map();
+  const mockKv = {
+    async get(k) { return kvMap.get(k) ?? null; },
+    async put(k, v) { kvMap.set(k, v); },
+    async delete(k) { kvMap.delete(k); },
+    async list({ prefix = '' } = {}) {
+      const keys = [...kvMap.keys()]
+        .filter((name) => name.startsWith(prefix))
+        .map((name) => ({ name }));
+      return { keys, list_complete: true };
+    },
+  };
+
+  const makeReport = (slug, title) => ({
+    year: 2026,
+    site: { url: `https://${slug}/`, host: slug, title },
+    stats: { postsCount: 8, totalWords: 12000, activeWeeks: 6 },
+    coverage: { subrequestsUsed: 4, subrequestBudget: 45 },
+    wrappedFeed: {
+      title,
+      site: `https://${slug}/`,
+      posts: Array.from({ length: 8 }, (_, idx) => ({
+        date: `2026-0${(idx % 8) + 1}-10`,
+        title: `文章 ${idx + 1}`,
+        href: `https://${slug}/p/${idx + 1}`,
+        words: 1500,
+        summary: false,
+        tags: ['写作'],
+      })),
+    },
+  });
+
+  // 2 pinned + 10 recent opted-in + 3 non-showcased opened blogs = 15 total opened, 12 showcase pool
+  const pinned = ['pin1.example', 'pin2.example'];
+  const recent = Array.from({ length: 10 }, (_, i) => `rec${i + 1}.example`);
+  const privateOpened = ['priv1.example', 'priv2.example', 'priv3.example'];
+
+  const t0 = Date.now();
+  for (const slug of [...pinned, ...recent, ...privateOpened]) {
+    await writePersistentReport(mockKv, canonicalBlogCacheKey(normalizeBlogUrl(slug)), 2026, makeReport(slug, slug), t0);
+  }
+  for (let i = 0; i < recent.length; i += 1) {
+    await addRecentBlog(mockKv, 2026, { blog: recent[i], host: recent[i] }, t0 + i * 1000);
+  }
+
+  const env = {
+    EXAMPLE_BLOGS: pinned.join(', '),
+    WRAPPED_CACHE: mockKv,
+  };
+
+  // Default mode: 2 pinned first + 7 newest recent (rec10 down to rec4) = 9 cards
+  const defaultRes = await configHandler({
+    request: new Request('https://wrapped.example/api/config'),
+    env,
+  });
+  assert.equal(defaultRes.status, 200);
+  assert.equal(defaultRes.headers.get('cache-control'), 'no-cache');
+  const defaultData = await defaultRes.json();
+  assert.equal(defaultData.examples.length, 9);
+  assert.equal(defaultData.totalShowcase, 12);
+  assert.equal(defaultData.openedCount, 15);
+  assert.deepEqual(
+    defaultData.examples.map((e) => e.blog),
+    ['pin1.example', 'pin2.example', 'rec10.example', 'rec9.example', 'rec8.example', 'rec7.example', 'rec6.example', 'rec5.example', 'rec4.example'],
+  );
+
+  // Random mode: picks 9 across ALL 12 (pinned + recent), prioritizing the 3 unseen blogs not in `exclude`
+  const exclude = defaultData.examples.map((e) => e.blog).join(',');
+  const randRes = await configHandler({
+    request: new Request(`https://wrapped.example/api/config?mode=random&exclude=${encodeURIComponent(exclude)}`),
+    env,
+  });
+  assert.equal(randRes.status, 200);
+  assert.equal(randRes.headers.get('cache-control'), 'no-store');
+  const randData = await randRes.json();
+  assert.equal(randData.examples.length, 9);
+  assert.equal(randData.totalShowcase, 12);
+  const randBlogs = new Set(randData.examples.map((e) => e.blog));
+  assert.equal(randBlogs.size, 9);
+  assert.ok(randBlogs.has('rec1.example'), 'Unseen rec1 should appear in random batch');
+  assert.ok(randBlogs.has('rec2.example'), 'Unseen rec2 should appear in random batch');
+  assert.ok(randBlogs.has('rec3.example'), 'Unseen rec3 should appear in random batch');
+
+  // Opened count stays monotonic when old report expires AND never double-counts when the same blog returns!
+  const priv1Key = `report:v6:2026:${canonicalBlogCacheKey(normalizeBlogUrl('priv1.example'))}`;
+  await mockKv.delete(priv1Key);
+  const afterExpire = await readOpenedBlogsCount(mockKv, 2026, { now: t0 + OPENED_SYNC_INTERVAL_MS + 1000 });
+  assert.equal(afterExpire, 15, 'Expired report cache must not reduce openedCount');
+
+  // Re-opening priv1.example after expiration MUST deduplicate (still 15), while a brand-new blog increments to 16
+  await writePersistentReport(mockKv, canonicalBlogCacheKey(normalizeBlogUrl('priv1.example')), 2026, makeReport('priv1.example', 'priv1'), t0 + OPENED_SYNC_INTERVAL_MS * 2);
+  const afterReopenSame = await readOpenedBlogsCount(mockKv, 2026, { now: t0 + OPENED_SYNC_INTERVAL_MS * 2 + 2000 });
+  assert.equal(afterReopenSame, 15, 'Re-opening an expired blog must NOT double-count');
+
+  await writePersistentReport(mockKv, canonicalBlogCacheKey(normalizeBlogUrl('brandnew.example')), 2026, makeReport('brandnew.example', 'brandnew'), t0 + OPENED_SYNC_INTERVAL_MS * 3);
+  const afterBrandNew = await readOpenedBlogsCount(mockKv, 2026, { now: t0 + OPENED_SYNC_INTERVAL_MS * 3 + 3000 });
+  assert.equal(afterBrandNew, 16, 'Brand-new unique blog should increment openedCount by 1');
+
+  // Icon scoring prefers 96-220px crisp PNG over 300x300 PNG and ignores monochrome mask-icon
+  const meta = extractHomepageMetadata(
+    '<!doctype html><html><head><title>IconTest</title>' +
+      '<link rel="mask-icon" href="/safari-pinned.svg" color="#000">' +
+      '<link rel="icon" href="/avatar-150x150.png" sizes="32x32">' +
+      '<link rel="apple-touch-icon" href="/avatar-300x300.png">' +
+      '</head><body></body></html>',
+    'https://icontest.example/',
+  );
+  assert.equal(meta.favicon, 'https://icontest.example/avatar-150x150.png');
 });
