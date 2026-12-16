@@ -22,7 +22,7 @@ import { onRequestPost as articlesHandler } from '../functions/api/articles.js';
 import { onRequestGet as configHandler } from '../functions/api/config.js';
 import { onRequestGet as reportHandler } from '../functions/api/report.js';
 import { parseExampleBlogs } from '../functions/_lib/site-config.js';
-import { readPersistentReport, REPORT_FRESH_TTL_MS, writePersistentReport } from '../functions/_lib/report-cache.js';
+import { readPersistentReport, REFRESH_COOLDOWN_MS, REPORT_FRESH_TTL_MS, writePersistentReport } from '../functions/_lib/report-cache.js';
 import {
   ANALYZER_VERSION,
   classifyCohortRow,
@@ -1876,8 +1876,20 @@ test('worker.js entrypoint routes /api/report, /api/articles, and static assets 
   await writePersistentReport(mockKv, canonical, 2026, fakeReport, Date.now());
   const freshHit = await readPersistentReport(mockKv, canonical, 2026, Date.now());
   assert.equal(freshHit.stale, false);
+  assert.equal(freshHit.withinCooldown, true);
+  const pastCooldownHit = await readPersistentReport(mockKv, canonical, 2026, Date.now() + REFRESH_COOLDOWN_MS + 1000);
+  assert.equal(pastCooldownHit.stale, false);
+  assert.equal(pastCooldownHit.withinCooldown, false);
   const staleHit = await readPersistentReport(mockKv, canonical, 2026, Date.now() + REPORT_FRESH_TTL_MS + 1000);
   assert.equal(staleHit.stale, true);
+
+  // Forced refresh=1 within 60s cooldown returns cached KV cleanly to prevent rapid-fire hammering
+  const refreshCooldownRes = await reportHandler({
+    request: new Request('https://wrapped.example/api/report?url=liudon.com&year=2026&refresh=1'),
+    env: { SITE_DOMAIN: 'blog-wrapped.liudon.xyz', WRAPPED_CACHE: mockKv },
+  });
+  assert.equal(refreshCooldownRes.status, 200);
+  assert.equal((await refreshCooldownRes.json()).cached, true);
 
   const cfgFromKv = await configHandler({
     request: new Request('https://wrapped.example/api/config'),

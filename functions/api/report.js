@@ -185,6 +185,14 @@ export async function onRequestGet(context) {
         return respondCachedReport(signedReport, wantStream);
       }
     }
+  } else if (kvStore) {
+    // Forced refresh (homepage submit or ?refresh=1): allow live re-crawl & overwrite KV,
+    // guarded by a 60s cooldown to prevent rapid-fire origin hammering.
+    const hit = await readPersistentReport(kvStore, canonicalKey, targetYear);
+    if (hit?.report && hit.withinCooldown) {
+      const signedReport = await attachSignedPending(hit.report, signingSecret, siteDomain);
+      return respondCachedReport(signedReport, wantStream);
+    }
   }
 
   if (!wantStream) {

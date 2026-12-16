@@ -7,6 +7,7 @@
 
 export const REPORT_CACHE_VERSION = 'v6';
 export const REPORT_FRESH_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours fresh
+export const REFRESH_COOLDOWN_MS = 60 * 1000; // 60s anti-spam cooldown for forced refresh=1
 export const REPORT_STALE_TTL_SECONDS = 7 * 24 * 60 * 60; // Keep 7 days for stale-while-revalidate
 
 export function normalizeSiteDomain(raw) {
@@ -42,6 +43,7 @@ export async function readPersistentReport(store, canonicalBlogKey, year, now = 
       report: parsed.report,
       savedAt,
       stale: !savedAt || now - savedAt >= REPORT_FRESH_TTL_MS,
+      withinCooldown: Boolean(savedAt && now - savedAt < REFRESH_COOLDOWN_MS),
     };
   } catch {
     return null;

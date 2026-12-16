@@ -261,7 +261,7 @@ function reportUrl(result, rawInput = '') {
   return `${location.pathname}?blog=${encodeURIComponent(blog)}&year=${encodeURIComponent(result.year)}`
 }
 
-function show(feed, key, { push = true, fromShareLink = false, rawInput = '' } = {}) {
+function show(feed, key, { push = true, replace = false, fromShareLink = false, rawInput = '' } = {}) {
   source = key
   lastFeed = feed
   const result = summarize(feed, REPORT_YEAR)
@@ -270,12 +270,13 @@ function show(feed, key, { push = true, fromShareLink = false, rawInput = '' } =
     return
   }
   error.hidden = true
-  present(result, { push, fromShareLink, rawInput: rawInput || url.value.trim() })
+  present(result, { push, replace, fromShareLink, rawInput: rawInput || url.value.trim() })
 }
 
-function present(result, { push = true, fromShareLink = false, rawInput = '' } = {}) {
+function present(result, { push = true, replace = false, fromShareLink = false, rawInput = '' } = {}) {
   const targetUrl = reportUrl(result, rawInput)
   if (push) history.pushState({ story: true }, '', targetUrl)
+  else if (replace) history.replaceState(null, '', targetUrl)
   const blogSlug = shareableBlogParam(rawInput)
   const shareUrl = blogSlug ? new URL(targetUrl, location.origin).href : ''
   $('landing').inert = true
@@ -306,14 +307,15 @@ function syncRoute() {
   $('landing').inert = false
   const params = new URLSearchParams(location.search)
   const blogParam = (params.get('blog') || params.get('url') || '').trim()
+  const wantRefresh = params.get('refresh') === '1'
   if (blogParam) {
     url.value = blogParam
     const cacheKey = `${blogParam}@${REPORT_YEAR}`
-    if (cacheKey === source && lastFeed) {
+    if (!wantRefresh && cacheKey === source && lastFeed) {
       const data = summarize(lastFeed, REPORT_YEAR)
       if (data) present(data, { push: false, fromShareLink: true, rawInput: blogParam })
     } else {
-      submit({ push: false, fromShareLink: true })
+      submit({ push: false, replace: wantRefresh, fromShareLink: true, refresh: wantRefresh })
     }
     return
   }
@@ -333,7 +335,7 @@ function busy(isBusy) {
   $('submit').querySelector('span').textContent = isBusy ? '取消' : '翻开 ' + REPORT_YEAR
   url.readOnly = isBusy
 }
-async function completePendingBatches(feed, targetYear, signal, onProgress) {
+async function completePendingBatches(feed, targetYear, signal, onProgress, { refresh = false } = {}) {
   return completeWrappedFeed(feed, {
     targetYear,
     signal,
@@ -343,7 +345,7 @@ async function completePendingBatches(feed, targetYear, signal, onProgress) {
         method: 'POST',
         signal,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(refresh ? { ...payload, refresh: true } : payload),
       })
       if (!res.ok) throw new Error(`Batch HTTP ${res.status}`)
       return res.json()
@@ -351,8 +353,8 @@ async function completePendingBatches(feed, targetYear, signal, onProgress) {
   })
 }
 
-async function fetchReportViaBackend(targetUrl, targetYear, signal, onProgress) {
-  const endpoint = `/api/report?url=${encodeURIComponent(targetUrl)}&year=${encodeURIComponent(targetYear)}&stream=1`
+async function fetchReportViaBackend(targetUrl, targetYear, signal, onProgress, { refresh = false } = {}) {
+  const endpoint = `/api/report?url=${encodeURIComponent(targetUrl)}&year=${encodeURIComponent(targetYear)}&stream=1${refresh ? '&refresh=1' : ''}`
   const response = await fetch(endpoint, {
     method: 'GET',
     signal,
@@ -363,7 +365,7 @@ async function fetchReportViaBackend(targetUrl, targetYear, signal, onProgress) 
     const payload = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(payload.error || '暂时无法读取博客，请检查地址后重试。')
     if (payload.report?.wrappedFeed) {
-      return completePendingBatches(payload.report.wrappedFeed, targetYear, signal, onProgress)
+      return completePendingBatches(payload.report.wrappedFeed, targetYear, signal, onProgress, { refresh })
     }
     throw new Error('后端返回数据不完整，请重试。')
   }
@@ -404,10 +406,10 @@ async function fetchReportViaBackend(targetUrl, targetYear, signal, onProgress) 
   if (buffer.trim()) handleBlock(buffer)
   if (streamError) throw new Error(streamError)
   if (!finalFeed) throw new Error('读取中断了，请稍后再试。')
-  return completePendingBatches(finalFeed, targetYear, signal, onProgress)
+  return completePendingBatches(finalFeed, targetYear, signal, onProgress, { refresh })
 }
 
-async function submit({ push = true, fromShareLink = false, rawTarget = '' } = {}) {
+async function submit({ push = true, replace = false, fromShareLink = false, rawTarget = '', refresh = false } = {}) {
   if (controller) return controller.abort()
   const key = (rawTarget || url.value).trim()
   if (!key) {
@@ -415,7 +417,9 @@ async function submit({ push = true, fromShareLink = false, rawTarget = '' } = {
     return url.focus()
   }
   const cacheKey = `${key}@${REPORT_YEAR}`
-  if (cacheKey === source && lastFeed) return show(lastFeed, cacheKey, { push, fromShareLink, rawInput: key })
+  if (!refresh && cacheKey === source && lastFeed) {
+    return show(lastFeed, cacheKey, { push, replace, fromShareLink, rawInput: key })
+  }
   error.hidden = true
   controller = new AbortController()
   busy(true)
@@ -424,10 +428,17 @@ async function submit({ push = true, fromShareLink = false, rawTarget = '' } = {
   try {
     const result = await fetchReportViaBackend(key, REPORT_YEAR, controller.signal, (pct, msg) => {
       loader.setProgress?.(pct, msg)
-    })
+    }, { refresh })
     await loader.finish()
     if (controller.signal.aborted) return
-    show(result, cacheKey, { push, fromShareLink, rawInput: key })
+    if (refresh && !result.incomplete) {
+      const slug = shareableBlogParam(key)
+      if (slug) {
+        if (exampleFeeds.has(slug)) exampleFeeds.set(slug, result)
+        writeCachedExampleFeed(slug, result)
+      }
+    }
+    show(result, cacheKey, { push, replace, fromShareLink, rawInput: key })
   } catch (e) {
     if (e.name !== 'AbortError') showError(e.message || '读取失败，请检查网络连接后重试。')
   } finally {
@@ -439,7 +450,7 @@ async function submit({ push = true, fromShareLink = false, rawTarget = '' } = {
 }
 form.onsubmit = event => {
   event.preventDefault()
-  submit()
+  submit({ refresh: true })
 }
 url.oninput = () => {
   error.hidden = true

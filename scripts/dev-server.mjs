@@ -175,12 +175,13 @@ async function handleReportApi(req, res, parsedUrl) {
   }
 
   const canonicalKey = canonicalBlogCacheKey(normalizedTarget);
-  const cached = !forceRefresh ? await readPersistentReport(diskReportStore, canonicalKey, targetYear) : null;
-  if (cached?.report && !cached.stale) {
+  const cached = await readPersistentReport(diskReportStore, canonicalKey, targetYear);
+  const canUseDiskCache = cached?.report && (forceRefresh ? cached.withinCooldown : !cached.stale);
+  if (canUseDiskCache) {
     const signedReport = await attachSignedPending(cached.report);
     const hasPending = Boolean(signedReport?.wrappedFeed?.pending?.batches?.length);
     const elapsed = (performance.now() - startedAt).toFixed(1);
-    console.log(`[api] GET /api/report?url=${rawTarget}${wantStream ? '&stream=1' : ''} -> 200 (disk) ${elapsed}ms`);
+    console.log(`[api] GET /api/report?url=${rawTarget}${wantStream ? '&stream=1' : ''} -> 200 (disk${forceRefresh ? '-cooldown' : ''}) ${elapsed}ms`);
     if (wantStream) {
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
