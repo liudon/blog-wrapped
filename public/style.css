@@ -58,6 +58,10 @@ h1 span:before{border-radius:.018em;content:"";position:absolute;inset:54% -.09e
 #error button{margin:0 6px;font-weight:700;text-decoration:underline}
 #generate[aria-busy=true] #submit svg{border:2px solid;border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite;width:18px;height:18px}
 #generate[aria-busy=true] use{display:none}
+.hero-stat{margin-top:16px;min-height:22px;display:inline-flex;align-items:center;justify-content:center;gap:7px;font-size:13.5px;font-weight:550;color:#62625a;letter-spacing:.02em;opacity:0;transition:opacity .26s ease}
+.hero-stat.is-ready{opacity:1}
+.hero-stat .stat-dot{width:8px;height:8px;border-radius:50%;background:var(--green);border:1.5px solid var(--ink);flex:none}
+.hero-stat strong{font-family:var(--display);font-weight:850;color:var(--ink);letter-spacing:-.02em}
 /* Share-poster showcase gallery configured via EXAMPLE_BLOGS */
 #landing:has(#examples-section:not([hidden])) .hero{flex:0 0 auto}
 .examples{flex:1;padding:4px 0 64px;animation:fade-in .28s ease-out both}
@@ -69,7 +73,6 @@ h1 span:before{border-radius:.018em;content:"";position:absolute;inset:54% -.09e
 .example-heading h2{display:flex;align-items:center;gap:10px;font-size:clamp(24px,2.4vw,32px);letter-spacing:-.04em;line-height:1.25;font-weight:900}
 .example-heading h2 svg{width:.92em;height:.92em;filter:drop-shadow(2px 2px var(--lime));transform:rotate(-9deg);flex:none}
 .example-heading p{font-size:15px;color:#5a5a54;line-height:1.6}
-.example-heading p strong{font-family:var(--display);font-weight:850;color:var(--ink);letter-spacing:-.02em}
 .example-shuffle{display:inline-flex;align-items:center;gap:7px;padding:8px 16px;border-radius:999px;border:2px solid var(--ink);background:white;color:var(--ink);font-size:14px;font-weight:750;letter-spacing:.01em;box-shadow:3px 3px 0 var(--ink);transition:transform .16s ease,box-shadow .16s ease,background .16s ease;flex:none}
 .example-shuffle .icon{width:15px;height:15px;stroke-width:2.3}
 @media(hover:hover){
@@ -155,6 +158,7 @@ dialog p{font-size:15px;color:#50504b;line-height:1.72}
   #url{font-size:16px}#url::placeholder{font-size:13px}
   #submit{font-size:14px;gap:5px;padding:0 12px;border-radius:9px}
   .rss{width:18px;height:18px}
+  .hero-stat{margin-top:14px;font-size:13px}
   .examples{padding:4px 0 40px}
   .example-heading{gap:6px;margin-bottom:20px}
   .example-heading h2{font-size:24px;gap:8px}

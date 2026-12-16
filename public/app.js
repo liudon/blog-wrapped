@@ -10,7 +10,7 @@ const form = $('generate')
 const error = $('error')
 const help = $('help')
 const examplesSection = $('examples-section')
-const examplesSubtitle = $('examples-subtitle')
+const openedStat = $('opened-stat')
 const shuffleBtn = $('examples-shuffle')
 const gallery = $('examples')
 
@@ -93,17 +93,18 @@ function writeCachedExampleSnapshot(items, { totalShowcase = 0, openedCount = nu
 }
 
 function updateShowcaseMeta({ totalShowcase = 0, openedCount = null } = {}) {
-  if (examplesSubtitle) {
+  if (openedStat) {
     if (Number.isInteger(openedCount) && openedCount > 0) {
+      const dot = document.createElement('span')
+      dot.className = 'stat-dot'
+      dot.setAttribute('aria-hidden', 'true')
       const strong = document.createElement('strong')
       strong.textContent = openedCount.toLocaleString('en-US')
-      examplesSubtitle.replaceChildren(
-        '已有 ',
-        strong,
-        ` 位博主翻开了 ${REPORT_YEAR} · 点开任意一张卡片，看看这一年的完整故事。`,
-      )
+      openedStat.replaceChildren(dot, '已有 ', strong, ` 位博主翻开了 ${REPORT_YEAR}`)
+      openedStat.classList.add('is-ready')
     } else {
-      examplesSubtitle.textContent = '点开任意一张卡片，看看这一年的完整故事。'
+      openedStat.replaceChildren()
+      openedStat.classList.remove('is-ready')
     }
   }
   if (shuffleBtn) {
