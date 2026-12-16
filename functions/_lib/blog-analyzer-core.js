@@ -818,6 +818,25 @@ const TRACKING_QUERY_PARAMS = new Set([
   'spm',
 ]);
 
+function extractSpaHashRoute(rawHash) {
+  if (!rawHash || !/^#(?:\/|!\/?)/.test(rawHash)) return '';
+  try {
+    return decodeURIComponent(rawHash).replace(/\/+$/, '').toLowerCase();
+  } catch {
+    return rawHash.replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+function isHashRoutedUrl(rawUrl) {
+  if (!rawUrl) return false;
+  try {
+    const u = new URL(rawUrl);
+    return (u.pathname === '/' || u.pathname === '/index.html') && !u.search && /^#(?:\/|!\/?)/.test(u.hash || '');
+  } catch {
+    return false;
+  }
+}
+
 function canonicalItemKey(link, title, publishedAt) {
   if (link) {
     try {
@@ -831,7 +850,8 @@ function canonicalItemKey(link, title, publishedAt) {
       }
       kept.sort();
       const q = kept.length ? `?${kept.join('&')}` : '';
-      return `${u.hostname.toLowerCase()}${p}${q}`;
+      const h = extractSpaHashRoute(u.hash);
+      return `${u.hostname.toLowerCase()}${p}${q}${h}`;
     } catch {
       return link.replace(/\/+$/, '').toLowerCase();
     }
@@ -2809,7 +2829,9 @@ export async function analyzeBlogCore(rawUrl, options = {}) {
   const allNeedHydration =
     options.hydrateArticles === false
       ? []
-      : preItemsInYear.filter((it) => !it.hasFullContent && it.source !== 'sitemap-backfill' && it.link);
+      : preItemsInYear.filter(
+          (it) => !it.hasFullContent && it.source !== 'sitemap-backfill' && it.link && !isHashRoutedUrl(it.link),
+        );
   const maxTotalHydrate = maxHydratePosts + maxExtraHydrate;
   const hydrateAllowance = Math.max(
     0,

@@ -294,7 +294,8 @@ export function shareableBlogParam(rawInput) {
 function postHrefKey(raw) {
   try {
     const u = new URL(raw)
-    return `${u.hostname.toLowerCase()}${u.pathname.replace(/\/+$/, '')}${u.search}`
+    const h = /^#(?:\/|!\/?)/.test(u.hash || '') ? u.hash.replace(/\/+$/, '').toLowerCase() : ''
+    return `${u.hostname.toLowerCase()}${u.pathname.replace(/\/+$/, '')}${u.search}${h}`
   } catch {
     return String(raw || '').trim().toLowerCase().replace(/\/+$/, '')
   }

@@ -151,7 +151,8 @@ function postHrefKey(raw) {
   if (!raw) return '';
   try {
     const u = new URL(raw);
-    return `${u.origin}${u.pathname.replace(/\/+$/, '') || '/'}${u.search}`.toLowerCase();
+    const h = /^#(?:\/|!\/?)/.test(u.hash || '') ? u.hash.replace(/\/+$/, '').toLowerCase() : '';
+    return `${u.origin}${u.pathname.replace(/\/+$/, '') || '/'}${u.search}${h}`.toLowerCase();
   } catch {
     return String(raw).trim().replace(/\/+$/, '').toLowerCase();
   }

@@ -2325,3 +2325,67 @@ test('/api/config returns 9 default cards, randomizes across full pool with excl
   );
   assert.equal(meta.favicon, 'https://icontest.example/avatar-150x150.png');
 });
+
+test('hash-routed SPA blogs preserve distinct #/article/... items without collapsing or fetching homepage for hydration', async () => {
+  let homeFetches = 0;
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u === 'https://spa.example/' || u.startsWith('https://spa.example/#')) {
+      homeFetches += 1;
+      return new Response(
+        '<!doctype html><html><head><title>SPA Blog</title></head><body><div id="app">Loading...</div></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+      );
+    }
+    if (u === 'https://spa.example/rss.xml') {
+      const items = Array.from({ length: 15 }, (_, i) => {
+        const idx = i + 1;
+        return `<item><title>文章 ${idx}</title><link>https://spa.example/#/article/post-${idx}</link>` +
+          `<pubDate>Mon, ${String((i % 20) + 1).padStart(2, '0')} Nov 2026 00:00:00 GMT</pubDate>` +
+          `<description>这是第 ${idx} 篇文章的摘要内容，记录折腾与随记。</description></item>`;
+      }).join('');
+      return new Response(
+        `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>SPA Blog</title>${items}</channel></rss>`,
+        { status: 200, headers: { 'Content-Type': 'text/xml; charset=utf-8' } },
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  const report = await analyzeBlogCore('https://spa.example/', {
+    year: 2026,
+    fetchImpl: mockFetch,
+    assertHostname: async () => {},
+  });
+  assert.equal(report.wrappedFeed.posts.length, 15, 'All 15 hash-routed posts must be preserved');
+  assert.equal(homeFetches, 1, 'Must not waste HTTP hydration fetches on #/ hash-routed URLs');
+  assert.equal(report.wrappedFeed.posts.every((p) => p.summary === true), true);
+
+  // Regular #comments anchor must still deduplicate against clean URL
+  const deduped = mergeFeedAndSearchItems(
+    [
+      {
+        title: '普通文章',
+        link: 'https://blog.example/posts/a#comments',
+        publishedAt: '2026-06-01T10:00:00Z',
+        timestamp: Date.parse('2026-06-01T10:00:00Z'),
+        wordCount: 100,
+        hasFullContent: false,
+        categories: [],
+      },
+    ],
+    [
+      {
+        title: '普通文章',
+        link: 'https://blog.example/posts/a',
+        publishedAt: '2026-06-01T10:00:00Z',
+        timestamp: Date.parse('2026-06-01T10:00:00Z'),
+        wordCount: 900,
+        hasFullContent: true,
+        categories: ['随笔'],
+      },
+    ],
+  );
+  assert.equal(deduped.items.length, 1);
+  assert.equal(deduped.items[0].wordCount, 900);
+});
