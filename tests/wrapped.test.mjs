@@ -13,6 +13,7 @@ import {
   extractArticleMetadata,
   fetchArticleBatchCore,
   inspectArticleBody,
+  mergeFeedAndSearchItems,
   normalizeBlogUrl,
   parseSearchIndex,
   safeFetchText,
@@ -2154,4 +2155,54 @@ test('favicon fetch forwards page origin Referer for CDN hotlink protection with
   });
   assert.equal(seenReferer.get('https://img.refblog.example/avatar.png'), 'https://refblog.example/');
   assert.match(report.wrappedFeed.avatar, /^data:image\/png;base64,/);
+});
+
+test('mergeFeedAndSearchItems preserves meaningful query-param URLs while still deduplicating tracking params', () => {
+  const feedItems = [
+    {
+      title: 'WordPress 文章 A',
+      link: 'https://wp.example/?p=101',
+      publishedAt: '2026-03-01T10:00:00Z',
+      timestamp: Date.parse('2026-03-01T10:00:00Z'),
+      wordCount: 500,
+      hasFullContent: true,
+      categories: [],
+    },
+    {
+      title: 'WordPress 文章 B',
+      link: 'https://wp.example/?p=102',
+      publishedAt: '2026-04-01T10:00:00Z',
+      timestamp: Date.parse('2026-04-01T10:00:00Z'),
+      wordCount: 600,
+      hasFullContent: true,
+      categories: [],
+    },
+    {
+      title: '带跟踪参数的文章',
+      link: 'https://wp.example/posts/hello/?utm_source=rss&utm_medium=feed',
+      publishedAt: '2026-05-01T10:00:00Z',
+      timestamp: Date.parse('2026-05-01T10:00:00Z'),
+      wordCount: 300,
+      hasFullContent: false,
+      categories: [],
+    },
+  ];
+  const searchItems = [
+    {
+      title: '带跟踪参数的文章',
+      link: 'https://wp.example/posts/hello/',
+      publishedAt: '2026-05-01T10:00:00Z',
+      timestamp: Date.parse('2026-05-01T10:00:00Z'),
+      wordCount: 1200,
+      hasFullContent: true,
+      categories: ['技术'],
+    },
+  ];
+
+  const merged = mergeFeedAndSearchItems(feedItems, searchItems);
+  assert.equal(merged.items.length, 3);
+  assert.equal(merged.addedFromIndex, 0);
+  const hello = merged.items.find((it) => it.title === '带跟踪参数的文章');
+  assert.equal(hello.wordCount, 1200);
+  assert.deepEqual(hello.categories, ['技术']);
 });

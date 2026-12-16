@@ -809,12 +809,29 @@ function safeResolve(href, base) {
   }
 }
 
+const TRACKING_QUERY_PARAMS = new Set([
+  'fbclid',
+  'gclid',
+  'yclid',
+  'mc_cid',
+  'mc_eid',
+  'spm',
+]);
+
 function canonicalItemKey(link, title, publishedAt) {
   if (link) {
     try {
       const u = new URL(link);
       const p = decodeURIComponent(u.pathname).replace(/\/+$/, '').toLowerCase();
-      return `${u.hostname.toLowerCase()}${p}`;
+      const kept = [];
+      for (const [k, v] of u.searchParams.entries()) {
+        const lk = k.toLowerCase();
+        if (lk.startsWith('utm_') || TRACKING_QUERY_PARAMS.has(lk)) continue;
+        kept.push(`${lk}=${v}`);
+      }
+      kept.sort();
+      const q = kept.length ? `?${kept.join('&')}` : '';
+      return `${u.hostname.toLowerCase()}${p}${q}`;
     } catch {
       return link.replace(/\/+$/, '').toLowerCase();
     }
