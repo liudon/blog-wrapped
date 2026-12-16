@@ -21,7 +21,7 @@ import {
   signBatchToken,
   verifyBatchToken,
 } from '../_lib/batch-token.js';
-import { readPersistentBatch, writePersistentBatch } from '../_lib/report-cache.js';
+import { computeBatchCacheHash, readPersistentBatch, writePersistentBatch } from '../_lib/report-cache.js';
 
 const CACHE_TTL_SECONDS = 86400; // 24h for complete batches only
 const MAX_BODY_BYTES = 32 * 1024;
@@ -35,12 +35,6 @@ function jsonResponse(status, payload, extraHeaders = {}) {
       ...extraHeaders,
     },
   });
-}
-
-async function sha256Hex(text) {
-  const bytes = new TextEncoder().encode(text);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export async function onRequestPost(context) {
@@ -108,13 +102,12 @@ export async function onRequestPost(context) {
   let batchHash = '';
 
   if ((edgeCache || kvStore) && typeof crypto !== 'undefined' && crypto.subtle) {
-    const keySeed = JSON.stringify({
+    batchHash = await computeBatchCacheHash({
       mode,
       year,
-      site: canonicalBlogCacheKey(normalizedSite),
+      siteOrigin: normalizedSite,
       items,
     });
-    batchHash = await sha256Hex(keySeed);
     if (edgeCache) {
       cacheKey = new Request(new URL(`/_cache/articles/${batchHash}`, incomingUrl.origin).href, { method: 'GET' });
       if (!forceRefresh) {

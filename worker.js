@@ -9,6 +9,7 @@
 import { onRequestGet as handleReportGet } from './functions/api/report.js';
 import { onRequestPost as handleArticlesPost } from './functions/api/articles.js';
 import { onRequestGet as handleConfigGet } from './functions/api/config.js';
+import { onRequestPost as handleShowcasePost } from './functions/api/showcase.js';
 
 function jsonError(status, error) {
   return new Response(JSON.stringify({ error }), {
@@ -43,6 +44,11 @@ export default {
     if (url.pathname === '/api/config') {
       if (request.method !== 'GET') return jsonError(405, '仅支持 GET 请求');
       return handleConfigGet(context);
+    }
+
+    if (url.pathname === '/api/showcase') {
+      if (request.method !== 'POST') return jsonError(405, '仅支持 POST 请求');
+      return handleShowcasePost(context);
     }
 
     if (url.pathname.startsWith('/api/')) {

@@ -21,8 +21,16 @@ import { signBatchToken, signPendingBatches, verifyBatchToken } from '../functio
 import { onRequestPost as articlesHandler } from '../functions/api/articles.js';
 import { onRequestGet as configHandler } from '../functions/api/config.js';
 import { onRequestGet as reportHandler } from '../functions/api/report.js';
+import { onRequestPost as showcaseHandler } from '../functions/api/showcase.js';
 import { parseExampleBlogs } from '../functions/_lib/site-config.js';
-import { readPersistentReport, REFRESH_COOLDOWN_MS, REPORT_FRESH_TTL_MS, writePersistentReport } from '../functions/_lib/report-cache.js';
+import {
+  computeBatchCacheHash,
+  readPersistentReport,
+  REFRESH_COOLDOWN_MS,
+  REPORT_FRESH_TTL_MS,
+  writePersistentBatch,
+  writePersistentReport,
+} from '../functions/_lib/report-cache.js';
 import {
   ANALYZER_VERSION,
   classifyCohortRow,
@@ -1788,6 +1796,7 @@ test('public/ contains complete Blog Wrapped frontend assets, Cloudflare routes,
     'functions/api/report.js',
     'functions/api/articles.js',
     'functions/api/config.js',
+    'functions/api/showcase.js',
     'scripts/dev-server.mjs',
     'scripts/cf-deploy.mjs',
   ]) {
@@ -1841,9 +1850,9 @@ test('worker.js entrypoint routes /api/report, /api/articles, and static assets 
   assert.equal(rCfgFilled.headers.get('cache-control'), 'no-store');
   assert.deepEqual(await rCfgFilled.json(), {
     examples: [
-      { blog: 'liudon.com', host: 'liudon.com', label: '流动' },
-      { blog: 'yufm.com', host: 'yufm.com', label: '' },
-      { blog: 'https://sub.example.org/blog/', host: 'sub.example.org', label: '博客' },
+      { blog: 'liudon.com', host: 'liudon.com', label: '流动', pinned: true },
+      { blog: 'yufm.com', host: 'yufm.com', label: '', pinned: true },
+      { blog: 'https://sub.example.org/blog/', host: 'sub.example.org', label: '博客', pinned: true },
     ],
   });
 
@@ -1854,8 +1863,8 @@ test('worker.js entrypoint routes /api/report, /api/articles, and static assets 
   assert.equal(directRes.status, 200);
   assert.deepEqual(await directRes.json(), {
     examples: [
-      { blog: 'liudon.com', host: 'liudon.com', label: '' },
-      { blog: 'yufm.com', host: 'yufm.com', label: '' },
+      { blog: 'liudon.com', host: 'liudon.com', label: '', pinned: true },
+      { blog: 'yufm.com', host: 'yufm.com', label: '', pinned: true },
     ],
   });
 
@@ -1934,6 +1943,158 @@ test('worker.js entrypoint routes /api/report, /api/articles, and static assets 
     env: { EXAMPLE_BLOGS: '流动|liudon.com', WRAPPED_CACHE: mockKv },
   });
   assert.equal((await staleCfg.json()).examples[0].feed?.title, '流动');
+});
+
+test('server-side KV batch merge completes pending cards in /api/config and opt-in /api/showcase appends recent blogs cleanly', async () => {
+  const { default: worker } = await import('../worker.js');
+  const secret = 'test-showcase-signing-secret-123456';
+  const kvMap = new Map();
+  const mockKv = {
+    async get(k) { return kvMap.get(k) ?? null; },
+    async put(k, v) { kvMap.set(k, v); },
+  };
+
+  // 1. Pinned blog with 1 pending hydrate batch already stored in KV -> /api/config merges it server-side (pending=0, cacheable!)
+  const yufmCanon = canonicalBlogCacheKey('https://yufm.example/');
+  const yufmPendingReport = {
+    wrappedFeed: {
+      title: '慢墨',
+      site: 'https://yufm.example/',
+      posts: [
+        { date: '2026-10-01', title: 'P1', href: 'https://yufm.example/p1', words: 50, summary: true, tags: [] },
+      ],
+      pending: {
+        origin: 'https://yufm.example',
+        year: 2026,
+        batchSize: 20,
+        truncated: false,
+        baseIncomplete: false,
+        allowSpikeEarlyStop: true,
+        phase1BlockedBackfill: 0,
+        phase1BlockedHydrate: 0,
+        backfill: [],
+        hydrate: ['https://yufm.example/p1'],
+      },
+    },
+  };
+  await writePersistentReport(mockKv, yufmCanon, 2026, yufmPendingReport);
+  const batchHash = await computeBatchCacheHash({
+    mode: 'hydrate',
+    year: 2026,
+    siteOrigin: 'https://yufm.example',
+    items: ['https://yufm.example/p1'],
+  });
+  await writePersistentBatch(mockKv, batchHash, {
+    mode: 'hydrate',
+    complete: true,
+    updates: [{ href: 'https://yufm.example/p1', words: 1600, summary: false, tags: ['写字'] }],
+  });
+
+  // 2. Non-pinned qualifying blog (>= 6 posts) stored in KV -> /api/report issues signed showcaseToken
+  const guestCanon = canonicalBlogCacheKey('https://guest.example/');
+  const guestReport = {
+    wrappedFeed: {
+      title: '访客博客',
+      site: 'https://guest.example/',
+      posts: Array.from({ length: 8 }, (_, i) => ({
+        date: `2026-0${i + 1}-10`,
+        title: `文章 ${i + 1}`,
+        href: `https://guest.example/p${i + 1}`,
+        words: 1500,
+        summary: false,
+        tags: ['随笔'],
+      })),
+    },
+  };
+  await writePersistentReport(mockKv, guestCanon, 2026, guestReport);
+
+  const env = {
+    BATCH_SIGNING_SECRET: secret,
+    EXAMPLE_BLOGS: 'yufm.example',
+    SITE_DOMAIN: 'blog-wrapped.example.com',
+    WRAPPED_CACHE: mockKv,
+  };
+
+  const guestRes = await reportHandler({
+    request: new Request('https://wrapped.example/api/report?url=guest.example&year=2026'),
+    env,
+  });
+  assert.equal(guestRes.status, 200);
+  const guestFeed = (await guestRes.json()).report.wrappedFeed;
+  assert.ok(guestFeed.showcaseToken?.sig, 'Qualifying non-pinned blog should receive signed showcaseToken');
+  assert.equal(guestFeed.showcased, false);
+
+  // Finale slide renders "展示到首页" ONLY on user's own report (not fromShareLink)
+  const guestSummary = summarize(guestFeed, 2026);
+  const ownEnding = pagesFor(guestSummary, { fromShareLink: false, blogSlug: 'guest.example' }).at(-1).body;
+  const sharedEnding = pagesFor(guestSummary, { fromShareLink: true, blogSlug: 'guest.example' }).at(-1).body;
+  assert.match(ownEnding, /展示到首页/);
+  assert.doesNotMatch(sharedEnding, /展示到首页/);
+
+  // Tampered showcase signature is rejected
+  const badShowcase = await worker.fetch(
+    new Request('https://wrapped.example/api/showcase', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...guestFeed.showcaseToken, sig: '0'.repeat(64) }),
+    }),
+    env,
+    { waitUntil() {} },
+  );
+  assert.equal(badShowcase.status, 403);
+
+  // Valid opt-in showcase succeeds & appears right after pinned EXAMPLE_BLOGS in /api/config
+  const okShowcase = await worker.fetch(
+    new Request('https://wrapped.example/api/showcase', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...guestFeed.showcaseToken, action: 'add' }),
+    }),
+    env,
+    { waitUntil() {} },
+  );
+  assert.equal(okShowcase.status, 200);
+  assert.equal((await okShowcase.json()).showcased, true);
+
+  const cfgRes = await configHandler({
+    request: new Request('https://wrapped.example/api/config'),
+    env,
+  });
+  assert.equal(cfgRes.status, 200);
+  assert.match(cfgRes.headers.get('cache-control') || '', /max-age=60/);
+  const cfgData = await cfgRes.json();
+  assert.equal(cfgData.examples.length, 2);
+  assert.equal(cfgData.examples[0].blog, 'yufm.example');
+  assert.equal(cfgData.examples[0].pinned, true);
+  assert.equal(cfgData.examples[0].feed.pending, undefined, 'Cached KV hydrate batch should be merged server-side');
+  assert.equal(cfgData.examples[0].feed.posts[0].words, 1600);
+  assert.equal(cfgData.examples[1].blog, 'guest.example');
+  assert.equal(cfgData.examples[1].recent, true);
+  assert.equal(cfgData.examples[1].feed.title, '访客博客');
+
+  // BLOCKED_BLOGS hides recent blog immediately without touching KV
+  const blockedCfg = await configHandler({
+    request: new Request('https://wrapped.example/api/config'),
+    env: { ...env, BLOCKED_BLOGS: 'guest.example' },
+  });
+  assert.deepEqual((await blockedCfg.json()).examples.map((e) => e.blog), ['yufm.example']);
+
+  // Opt-out withdraw removes guest.example cleanly
+  const rmRes = await showcaseHandler({
+    request: new Request('https://wrapped.example/api/showcase', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...guestFeed.showcaseToken, action: 'remove' }),
+    }),
+    env,
+  });
+  assert.equal(rmRes.status, 200);
+  assert.equal((await rmRes.json()).showcased, false);
+  const afterRmCfg = await configHandler({
+    request: new Request('https://wrapped.example/api/config'),
+    env,
+  });
+  assert.deepEqual((await afterRmCfg.json()).examples.map((e) => e.blog), ['yufm.example']);
 });
 
 test('favicon fetch forwards page origin Referer for CDN hotlink protection without https->http downgrade', async () => {

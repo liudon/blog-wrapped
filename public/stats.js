@@ -198,7 +198,9 @@ export function summarize(feed, year) {
     )),
   )
   return {
-    year, title: feed.title, avatar: feed.avatar || '', serviceDomain: feed.serviceDomain || '', earliestYear, monthSummary, incomplete, completeness, undated: feed.undated ?? 0,
+    year, title: feed.title, avatar: feed.avatar || '', serviceDomain: feed.serviceDomain || '',
+    showcaseToken: feed.showcaseToken || null, showcased: Boolean(feed.showcased),
+    earliestYear, monthSummary, incomplete, completeness, undated: feed.undated ?? 0,
     first: posts[0], last: posts.at(-1), count: posts.length, longest, words,
     streakStart, streakEnd, weekdays, weekday, sample: feed.sample,
     host: feed.site ? new URL(feed.site).hostname : '',

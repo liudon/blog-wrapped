@@ -10,6 +10,13 @@
   <link rel="preload" href="./fonts/unbounded.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./story.css">
+  <script>
+    if (!/[?&](?:blog|url)=/.test(location.search)) {
+      window.__wrappedConfigPromise = fetch('/api/config', { headers: { Accept: 'application/json' } })
+        .then(function (r) { return r.ok ? r.json() : null })
+        .catch(function () { return null })
+    }
+  </script>
   <script type="module" src="./app.js"></script>
 </head>
 <body>
@@ -128,7 +135,7 @@
       <h3>年度排名</h3>
       <p id="rank-note">按发文篇数、写作字数和活跃周数综合计算得分，仅展示前 30% 的排名。</p>
       <h3>隐私与缓存</h3>
-      <p>服务端仅即时抓取你提交的公开博客页面与订阅源，不写入用户数据库（边缘缓存仅用于加速同一公开博客的重复访问）。请勿提交带有私密令牌的订阅地址。</p>
+      <p>服务端仅即时抓取你提交的公开博客页面与订阅源，边缘与 KV 缓存仅用于加速 24 小时内的重复访问。仅当你主动点击「展示到首页」时，公开博客地址才会短暂出现在首页最近列表中（最多保留 7 天并随新提交滚动替换，可随时点击撤下）。请勿提交带有私密令牌的订阅地址。</p>
     </div>
     <button class="confirm">知道了</button>
   </dialog>

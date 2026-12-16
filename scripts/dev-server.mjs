@@ -13,21 +13,36 @@ import zlib from 'node:zlib';
 import { analyzeBlog, fetchArticleBatch, normalizeBlogUrl } from './analyze-blog.mjs';
 import { canonicalBlogCacheKey, DEFAULT_ANALYZE_LIMITS } from '../functions/_lib/blog-analyzer-core.js';
 import {
+  addRecentBlog,
+  computeBatchCacheHash,
   hasPhase1BlockedArticles,
+  hydrateFeedFromPersistentBatches,
+  MAX_SHOWCASE_CARDS,
   normalizeSiteDomain,
   readPersistentBatch,
   readPersistentReport,
+  readRecentBlogs,
+  removeRecentBlog,
   REPORT_FRESH_TTL_MS,
   writePersistentBatch,
   writePersistentReport,
 } from '../functions/_lib/report-cache.js';
-import { buildPublicConfig } from '../functions/_lib/site-config.js';
+import {
+  buildPublicConfig,
+  isBlockedBlog,
+  parseBlockedBlogs,
+  parseExampleBlogs,
+  toShareBlogParam,
+} from '../functions/_lib/site-config.js';
 import {
   BATCH_TOKEN_TTL_MS,
   canonicalizeBatchItems,
+  SHOWCASE_TOKEN_TTL_MS,
   signBatchToken,
   signPendingBatches,
+  signShowcaseToken,
   verifyBatchToken,
+  verifyShowcaseToken,
 } from '../functions/_lib/batch-token.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -90,19 +105,39 @@ function scheduleBackgroundRefresh(rawUrl, canonicalKey, targetYear) {
     });
 }
 
-async function attachSignedPending(report) {
+async function attachSignedPending(report, { normalizedUrl = '', targetYear = 2026 } = {}) {
   if (!report?.wrappedFeed) return report;
-  const withDomain = SITE_DOMAIN
+  const nextFeed = SITE_DOMAIN
     ? { ...report.wrappedFeed, serviceDomain: SITE_DOMAIN }
-    : report.wrappedFeed;
-  if (!withDomain.pending) {
-    return SITE_DOMAIN ? { ...report, wrappedFeed: withDomain } : report;
+    : { ...report.wrappedFeed };
+
+  const postsInYear = Array.isArray(nextFeed.posts)
+    ? nextFeed.posts.filter((p) => String(p.date || '').startsWith(`${targetYear}-`)).length
+    : 0;
+  if (normalizedUrl && !hasPhase1BlockedArticles(report) && postsInYear >= 6) {
+    const blocked = parseBlockedBlogs(process.env.BLOCKED_BLOGS);
+    const blogSlug = toShareBlogParam(normalizedUrl);
+    const pinned = parseExampleBlogs(process.env.EXAMPLE_BLOGS);
+    const isPinned = pinned.some((p) => p.blog.toLowerCase() === blogSlug.toLowerCase());
+    if (!isPinned && !isBlockedBlog(normalizedUrl, blocked)) {
+      try {
+        const exp = Date.now() + SHOWCASE_TOKEN_TTL_MS;
+        const sig = await signShowcaseToken({ blog: normalizedUrl, year: targetYear, exp, secret: SIGNING_SECRET });
+        const recent = await readRecentBlogs(diskReportStore, targetYear);
+        nextFeed.showcaseToken = { blog: blogSlug, year: targetYear, exp, sig };
+        nextFeed.showcased = recent.some((r) => r.blog.toLowerCase() === blogSlug.toLowerCase());
+      } catch {}
+    }
   }
-  const signedPending = await signPendingBatches(withDomain.pending, { secret: SIGNING_SECRET });
+
+  if (!nextFeed.pending) {
+    return { ...report, wrappedFeed: nextFeed };
+  }
+  const signedPending = await signPendingBatches(nextFeed.pending, { secret: SIGNING_SECRET });
   return {
     ...report,
     wrappedFeed: {
-      ...withDomain,
+      ...nextFeed,
       pending: signedPending,
     },
   };
@@ -178,7 +213,7 @@ async function handleReportApi(req, res, parsedUrl) {
   const cached = await readPersistentReport(diskReportStore, canonicalKey, targetYear);
   const canUseDiskCache = cached?.report && (forceRefresh ? cached.withinCooldown : !cached.stale);
   if (canUseDiskCache) {
-    const signedReport = await attachSignedPending(cached.report);
+    const signedReport = await attachSignedPending(cached.report, { normalizedUrl: normalizedTarget, targetYear });
     const hasPending = Boolean(signedReport?.wrappedFeed?.pending?.batches?.length);
     const elapsed = (performance.now() - startedAt).toFixed(1);
     console.log(`[api] GET /api/report?url=${rawTarget}${wantStream ? '&stream=1' : ''} -> 200 (disk${forceRefresh ? '-cooldown' : ''}) ${elapsed}ms`);
@@ -228,7 +263,7 @@ async function handleReportApi(req, res, parsedUrl) {
       if (!hasPhase1BlockedArticles(report)) {
         await writePersistentReport(diskReportStore, canonicalKey, targetYear, report);
       }
-      const signedReport = await attachSignedPending(report);
+      const signedReport = await attachSignedPending(report, { normalizedUrl: normalizedTarget, targetYear });
       const elapsed = Math.round(performance.now() - startedAt);
       console.log(
         `[api] SSE /api/report?url=${rawTarget} -> 200 (${report.stats.postsCount} posts, ${report.stats.totalWords} words, subreq=${report.coverage.subrequestsUsed}) ${elapsed}ms`,
@@ -252,7 +287,7 @@ async function handleReportApi(req, res, parsedUrl) {
     if (!hasPhase1BlockedArticles(report)) {
       await writePersistentReport(diskReportStore, canonicalKey, targetYear, report);
     }
-    const signedReport = await attachSignedPending(report);
+    const signedReport = await attachSignedPending(report, { normalizedUrl: normalizedTarget, targetYear });
     const elapsed = Math.round(performance.now() - startedAt);
     console.log(
       `[api] GET /api/report?url=${rawTarget} -> 200 (${report.stats.postsCount} posts, ${report.stats.totalWords} words, subreq=${report.coverage.subrequestsUsed}) ${elapsed}ms`,
@@ -327,13 +362,13 @@ async function handleArticlesApi(req, res) {
     return;
   }
 
-  const cacheKey = JSON.stringify({
+  const batchHash = await computeBatchCacheHash({
     mode,
     year,
-    site: canonicalBlogCacheKey(normalizedSite),
+    siteOrigin: normalizedSite,
     items,
   });
-  const batchHash = crypto.createHash('sha256').update(cacheKey).digest('hex');
+  const cacheKey = batchHash;
   const cached = !forceRefresh
     ? articlesCache.get(cacheKey)?.expiresAt > Date.now()
       ? articlesCache.get(cacheKey).result
@@ -384,6 +419,75 @@ async function handleArticlesApi(req, res) {
   }
 }
 
+async function handleShowcaseApi(req, res) {
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { error: '仅支持 POST 请求' });
+    return;
+  }
+  let rawBody = '';
+  for await (const chunk of req) {
+    rawBody += chunk;
+    if (rawBody.length > 4096) {
+      sendJson(res, 413, { error: '请求体过大' });
+      return;
+    }
+  }
+  let body;
+  try {
+    body = JSON.parse(rawBody || '{}');
+  } catch {
+    sendJson(res, 400, { error: '请求体不是合法的 JSON' });
+    return;
+  }
+  const rawBlog = String(body.blog || '').trim();
+  const rawYear = Number(body.year);
+  const year = Number.isInteger(rawYear) && rawYear >= 1990 && rawYear <= 2030 ? rawYear : 2026;
+  const action = body.action === 'remove' ? 'remove' : 'add';
+  let normalizedUrl;
+  try {
+    normalizedUrl = normalizeBlogUrl(rawBlog);
+  } catch (err) {
+    sendJson(res, 400, { error: err.message || '博客地址无效' });
+    return;
+  }
+  const verified = await verifyShowcaseToken({
+    blog: normalizedUrl,
+    year,
+    exp: body.exp,
+    sig: body.sig,
+    secret: SIGNING_SECRET,
+  });
+  if (!verified.ok) {
+    sendJson(res, 403, { error: verified.reason || '签名校验失败' });
+    return;
+  }
+  const blogSlug = toShareBlogParam(normalizedUrl);
+  const host = new URL(normalizedUrl).host.toLowerCase();
+  if (action === 'remove') {
+    await removeRecentBlog(diskReportStore, year, blogSlug);
+    sendJson(res, 200, { ok: true, showcased: false });
+    return;
+  }
+  const blocked = parseBlockedBlogs(process.env.BLOCKED_BLOGS);
+  if (isBlockedBlog(normalizedUrl, blocked)) {
+    sendJson(res, 403, { error: '该博客暂不支持展示到首页' });
+    return;
+  }
+  const pinned = parseExampleBlogs(process.env.EXAMPLE_BLOGS);
+  if (pinned.some((p) => p.blog.toLowerCase() === blogSlug.toLowerCase())) {
+    sendJson(res, 200, { ok: true, showcased: true, pinned: true });
+    return;
+  }
+  const canonicalKey = canonicalBlogCacheKey(normalizedUrl);
+  const cached = await readPersistentReport(diskReportStore, canonicalKey, year);
+  if (!cached?.report?.wrappedFeed) {
+    sendJson(res, 409, { error: '请先重新生成年报后再试' });
+    return;
+  }
+  await addRecentBlog(diskReportStore, year, { blog: blogSlug, host });
+  sendJson(res, 200, { ok: true, showcased: true });
+}
+
 const server = http.createServer((req, res) => {
   const startedAt = performance.now();
   const parsed = new URL(req.url || '/', `http://${HOST}:${PORT}`);
@@ -396,29 +500,50 @@ const server = http.createServer((req, res) => {
     handleArticlesApi(req, res);
     return;
   }
+  if (parsed.pathname === '/api/showcase') {
+    handleShowcaseApi(req, res);
+    return;
+  }
   if (parsed.pathname === '/api/config') {
     if (req.method !== 'GET') {
       sendJson(res, 405, { error: '仅支持 GET 请求' });
       return;
     }
     const base = buildPublicConfig(process.env);
-    Promise.all(
-      base.examples.map(async (item) => {
-        try {
-          const normalizedUrl = normalizeBlogUrl(item.blog);
-          const canonicalKey = canonicalBlogCacheKey(normalizedUrl);
-          const hit = await readPersistentReport(diskReportStore, canonicalKey, 2026);
-          if (hit?.report?.wrappedFeed) {
-            if (hit.stale) scheduleBackgroundRefresh(normalizedUrl, canonicalKey, 2026);
-            const signedReport = await attachSignedPending(hit.report);
-            return { ...item, feed: signedReport.wrappedFeed };
-          }
-        } catch {}
-        return item;
-      }),
-    )
-      .then((examples) => sendJson(res, 200, { examples }))
-      .catch(() => sendJson(res, 200, base));
+    const blocked = parseBlockedBlogs(process.env.BLOCKED_BLOGS);
+    const pinnedKeys = new Set(base.examples.map((it) => it.blog.toLowerCase()));
+    const hydrateItem = async (item, extra = {}) => {
+      try {
+        const normalizedUrl = normalizeBlogUrl(item.blog);
+        const canonicalKey = canonicalBlogCacheKey(normalizedUrl);
+        const hit = await readPersistentReport(diskReportStore, canonicalKey, 2026);
+        if (hit?.report?.wrappedFeed) {
+          if (hit.stale) scheduleBackgroundRefresh(normalizedUrl, canonicalKey, 2026);
+          const mergedFeed = await hydrateFeedFromPersistentBatches(hit.report.wrappedFeed, diskReportStore);
+          const signedReport = await attachSignedPending({ ...hit.report, wrappedFeed: mergedFeed });
+          return { ...item, ...extra, feed: signedReport.wrappedFeed };
+        }
+      } catch {}
+      return { ...item, ...extra };
+    };
+    (async () => {
+      const pinned = await Promise.all(base.examples.map((item) => hydrateItem(item, { pinned: true })));
+      const recent = [];
+      const slots = Math.max(0, MAX_SHOWCASE_CARDS - pinned.length);
+      if (slots > 0) {
+        const list = await readRecentBlogs(diskReportStore, 2026);
+        for (const entry of list) {
+          if (recent.length >= slots) break;
+          if (pinnedKeys.has(entry.blog.toLowerCase()) || isBlockedBlog(entry.blog, blocked)) continue;
+          const hydrated = await hydrateItem(
+            { blog: entry.blog, host: entry.host, label: '' },
+            { recent: true },
+          );
+          if (hydrated.feed) recent.push(hydrated);
+        }
+      }
+      sendJson(res, 200, { examples: [...pinned, ...recent] });
+    })().catch(() => sendJson(res, 200, base));
     return;
   }
 

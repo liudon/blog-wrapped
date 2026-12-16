@@ -27,8 +27,10 @@ let lastFeed = null
 let controller
 let closeStory
 let examplesLoaded = false
+let renderedExampleListKey = ''
 
 const EXAMPLE_CACHE_TTL_MS = 30 * 60 * 1000
+const EXAMPLES_LIST_KEY = `bw:examples:list:v1:${REPORT_YEAR}`
 const EXAMPLE_STYLES = [
   { layout: 0, palette: 0 }, // 暗黑拼贴
   { layout: 1, palette: 1 }, // 荧光绿大字
@@ -39,6 +41,32 @@ const EXAMPLE_STYLES = [
 ]
 const exampleFeeds = new Map()
 const renderedExampleCards = []
+
+function readCachedExampleList() {
+  try {
+    const raw = localStorage.getItem(EXAMPLES_LIST_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed) || !parsed.length) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function writeCachedExampleList(items) {
+  try {
+    const slim = (Array.isArray(items) ? items : [])
+      .filter((it) => it && typeof it.blog === 'string' && it.blog.trim())
+      .map((it) => ({
+        blog: it.blog.trim(),
+        host: (typeof it.host === 'string' && it.host.trim()) || it.blog.trim(),
+        label: typeof it.label === 'string' ? it.label.trim() : '',
+      }))
+    if (!slim.length) localStorage.removeItem(EXAMPLES_LIST_KEY)
+    else localStorage.setItem(EXAMPLES_LIST_KEY, JSON.stringify(slim))
+  } catch {}
+}
 
 function exampleCacheKey(blog) {
   return `bw:example:v1:${REPORT_YEAR}:${blog.toLowerCase()}`
@@ -198,7 +226,8 @@ async function hydrateExampleCard(slot) {
     const data = summarize(feed, REPORT_YEAR)
     if (!data) throw new Error('No posts in target year')
     exampleFeeds.set(slot.blog, feed)
-    await Promise.all([preloadAvatar(data), document.fonts?.ready?.catch(() => {})])
+    // Paint immediately after inline avatar decodes (~2ms); font-ready listener redraws crisply if still loading
+    await preloadAvatar(data)
     drawPoster(slot.canvas, data, slot.style.layout, slot.style.palette, 2)
     renderedExampleCards.push({
       canvas: slot.canvas,
@@ -219,17 +248,41 @@ async function hydrateExampleCard(slot) {
   }
 }
 
-function renderExamples(items) {
+function renderExamples(items, { fromLocalSnapshot = false } = {}) {
   if (!examplesSection || !gallery) return
-  gallery.replaceChildren()
-  renderedExampleCards.length = 0
   const valid = Array.isArray(items)
     ? items.filter((it) => it && typeof it.blog === 'string' && it.blog.trim())
     : []
+  const nextListKey = valid.map((it) => `${it.blog.trim().toLowerCase()}|${it.label || ''}`).join(',')
   if (!valid.length) {
+    gallery.replaceChildren()
+    renderedExampleCards.length = 0
+    renderedExampleListKey = ''
     examplesSection.hidden = true
     return
   }
+  // If we already painted the exact same ordered list from localStorage on frame 1 and all cards succeeded,
+  // silently refresh in-memory/localStorage feeds without tearing down the DOM or causing visual flicker.
+  if (
+    !fromLocalSnapshot &&
+    renderedExampleListKey &&
+    renderedExampleListKey === nextListKey &&
+    gallery.children.length === valid.length &&
+    !gallery.querySelector('.sample.is-loading, .sample.is-error')
+  ) {
+    for (const item of valid) {
+      if (item.feed && typeof item.feed === 'object' && !item.feed.pending && !item.feed.incomplete) {
+        const blog = item.blog.trim()
+        exampleFeeds.set(blog, item.feed)
+        writeCachedExampleFeed(blog, item.feed)
+      }
+    }
+    return
+  }
+
+  gallery.replaceChildren()
+  renderedExampleCards.length = 0
+  renderedExampleListKey = nextListKey
   gallery.dataset.count = String(valid.length)
   const slots = valid.map((item, i) => buildExampleCard(item, i))
   const frag = document.createDocumentFragment()
@@ -239,13 +292,40 @@ function renderExamples(items) {
   for (const slot of slots) hydrateExampleCard(slot)
 }
 
-async function loadExamples() {
-  if (examplesLoaded || !examplesSection || !gallery) return
+async function loadExamples({ force = false } = {}) {
+  if ((!force && examplesLoaded) || !examplesSection || !gallery) return
   examplesLoaded = true
+
+  // Instant 0ms first-frame paint on repeat visits using cached list + feeds while /api/config refreshes in parallel
+  if (!force) {
+    const cachedList = readCachedExampleList()
+    if (cachedList?.length) {
+      const hydratedLocal = cachedList.map((it) => {
+        const feed = readCachedExampleFeed(it.blog)
+        return feed ? { ...it, feed } : it
+      })
+      if (hydratedLocal.some((it) => it.feed)) {
+        renderExamples(hydratedLocal, { fromLocalSnapshot: true })
+      }
+    }
+  }
+
   try {
-    const res = await fetch('/api/config', { headers: { Accept: 'application/json' } })
-    if (!res.ok) return
-    const payload = await res.json()
+    let payload = null
+    if (!force && window.__wrappedConfigPromise) {
+      const p = window.__wrappedConfigPromise
+      window.__wrappedConfigPromise = null
+      payload = await p
+    }
+    if (!payload) {
+      const res = await fetch('/api/config', {
+        headers: { Accept: 'application/json' },
+        ...(force ? { cache: 'no-store' } : {}),
+      })
+      if (!res.ok) return
+      payload = await res.json()
+    }
+    writeCachedExampleList(payload?.examples)
     renderExamples(payload?.examples)
   } catch {
     // Optional UI enhancement: fail silently if config endpoint is unavailable
@@ -297,7 +377,17 @@ function present(result, { push = true, replace = false, fromShareLink = false, 
       syncRoute()
       afterExit()
     }
-  }, { shareUrl, blogSlug, fromShareLink })
+  }, {
+    shareUrl,
+    blogSlug,
+    fromShareLink,
+    onShowcaseChange(showcased) {
+      if (lastFeed) lastFeed.showcased = Boolean(showcased)
+      try { localStorage.removeItem(EXAMPLES_LIST_KEY) } catch {}
+      examplesLoaded = false
+      renderedExampleListKey = ''
+    },
+  })
 }
 
 function syncRoute() {

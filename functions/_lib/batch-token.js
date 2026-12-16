@@ -11,6 +11,7 @@
 import { canonicalBlogCacheKey, DEFAULT_ANALYZE_LIMITS, normalizeBlogUrl } from './blog-analyzer-core.js';
 
 export const BATCH_TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes
+export const SHOWCASE_TOKEN_TTL_MS = 30 * 60 * 1000; // 30 minutes
 export const MIN_SIGNING_SECRET_LENGTH = 16;
 
 const keyCache = new Map();
@@ -98,6 +99,47 @@ export async function verifyBatchToken({ siteOrigin, year, mode, items, exp, sig
   }
   if (!constantTimeEqual(sig, expected)) {
     return { ok: false, reason: '批次签名校验失败' };
+  }
+  return { ok: true };
+}
+
+function buildShowcasePayload({ blog, year, exp }) {
+  const site = canonicalBlogCacheKey(normalizeBlogUrl(blog));
+  return JSON.stringify({
+    v: 1,
+    scope: 'showcase',
+    site,
+    year: Number(year),
+    exp: Math.trunc(Number(exp)),
+  });
+}
+
+export async function signShowcaseToken({ blog, year, exp, secret }) {
+  const key = await getHmacKey(secret);
+  const payload = buildShowcasePayload({ blog, year, exp });
+  const raw = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload));
+  return Array.from(new Uint8Array(raw), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function verifyShowcaseToken({ blog, year, exp, sig, secret, now = Date.now() }) {
+  if (!hasValidSigningSecret(secret)) {
+    return { ok: false, configError: true, reason: '服务端未配置 BATCH_SIGNING_SECRET' };
+  }
+  if (!sig || typeof sig !== 'string') {
+    return { ok: false, reason: '缺少签名参数' };
+  }
+  const expNum = Number(exp);
+  if (!Number.isFinite(expNum) || expNum <= now) {
+    return { ok: false, reason: '操作已过期，请重新生成年报后再试' };
+  }
+  let expected;
+  try {
+    expected = await signShowcaseToken({ blog, year, exp: expNum, secret });
+  } catch {
+    return { ok: false, reason: '博客地址无效' };
+  }
+  if (!constantTimeEqual(sig, expected)) {
+    return { ok: false, reason: '签名校验失败' };
   }
   return { ok: true };
 }

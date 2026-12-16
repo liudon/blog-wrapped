@@ -237,6 +237,7 @@ function sharePage(data, { fromShareLink = false, blogSlug = '' } = {}) {
   const isSample = data.sample != null
   const showMakeMine = isSample || fromShareLink
   const canShare = !isSample && Boolean(blogSlug)
+  const canShowcase = !isSample && !fromShareLink && !data.incomplete && data.count >= 6 && Boolean(data.showcaseToken)
   const primaryActions = isSample
     ? `<a class="save" download="blog-wrapped-${data.year}.png">${icon('download')}保存图片</a>
        <button type="button" class="open-share make-mine return">生成我的年报 ${icon('arrow')}</button>`
@@ -244,9 +245,12 @@ function sharePage(data, { fromShareLink = false, blogSlug = '' } = {}) {
       ? `<a class="save" download="blog-wrapped-${data.year}.png">${icon('download')}保存图片</a>
          <button type="button" class="open-share share-link"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span>复制链接</span></button>`
       : `<a class="save" download="blog-wrapped-${data.year}.png">${icon('download')}保存图片</a>`
+  const showcaseBtn = canShowcase
+    ? `<button type="button" class="showcase-btn${data.showcased ? ' is-active' : ''}" aria-pressed="${data.showcased ? 'true' : 'false'}"><span>${data.showcased ? '✓ 已展示到首页' : '✦ 展示到首页'}</span></button>`
+    : ''
   const footerLinks = isSample
     ? `<button type="button" class="replay">${icon('repeat')}重播</button>`
-    : `<button type="button" class="replay">${icon('repeat')}重播</button><button type="button" class="return">${showMakeMine ? '生成我的年报' : '返回首页'} ${icon('arrow')}</button>`
+    : `<button type="button" class="replay">${icon('repeat')}重播</button>${showcaseBtn}<button type="button" class="return">${showMakeMine ? '生成我的年报' : '返回首页'} ${icon('arrow')}</button>`
   return `
     <div class="badge-climax" role="button" tabindex="0" aria-label="年度称号揭晓，轻触查看分享卡片">
       <div class="climax-sparks" aria-hidden="true">${cells(4, () => `<i>${spark}</i>`)}</div>
@@ -643,6 +647,7 @@ function setupPoster(slide, data, replay, exit, {
   shareUrl = '',
   blogSlug = '',
   fromShareLink = false,
+  onShowcaseChange = null,
   state,
   storyRoot,
   setOverlayInert,
@@ -950,6 +955,45 @@ function setupPoster(slide, data, replay, exit, {
       }
     }
   }
+  const showcaseBtn = slide.querySelector('.showcase-btn')
+  if (showcaseBtn && data.showcaseToken) {
+    let busyShowcase = false
+    showcaseBtn.onclick = async () => {
+      if (busyShowcase) return
+      busyShowcase = true
+      const currentlyActive = showcaseBtn.classList.contains('is-active')
+      const nextAction = currentlyActive ? 'remove' : 'add'
+      const span = showcaseBtn.querySelector('span')
+      showcaseBtn.disabled = true
+      try {
+        const res = await fetch('/api/showcase', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            blog: data.showcaseToken.blog,
+            year: data.showcaseToken.year,
+            exp: data.showcaseToken.exp,
+            sig: data.showcaseToken.sig,
+            action: nextAction,
+          }),
+        })
+        const payload = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(payload.error || '操作失败，请稍后重试')
+        const active = Boolean(payload.showcased)
+        data.showcased = active
+        showcaseBtn.classList.toggle('is-active', active)
+        showcaseBtn.setAttribute('aria-pressed', String(active))
+        if (span) span.textContent = active ? '✓ 已展示到首页' : '✦ 展示到首页'
+        onShowcaseChange?.(active)
+        feedback(active ? '已展示到首页「看看大家的 2026」' : '已从首页撤下')
+      } catch (err) {
+        feedback(err?.message || '操作失败，请稍后重试')
+      } finally {
+        busyShowcase = false
+        showcaseBtn.disabled = false
+      }
+    }
+  }
   slide.querySelector('.replay').onclick = replay
   slide.querySelectorAll('.return').forEach(btn => {
     btn.onclick = () => exit({ clearInput: showMakeMine, focusInput: true })
@@ -1042,7 +1086,7 @@ function setupPoster(slide, data, replay, exit, {
   }
 }
 
-export function openStory(data, exit, { shareUrl = '', blogSlug = '', fromShareLink = false } = {}) {
+export function openStory(data, exit, { shareUrl = '', blogSlug = '', fromShareLink = false, onShowcaseChange = null } = {}) {
   if (data.avatar && !data._avatarImg) {
     const img = new Image()
     img.src = data.avatar
@@ -1190,6 +1234,7 @@ export function openStory(data, exit, { shareUrl = '', blogSlug = '', fromShareL
         shareUrl,
         blogSlug,
         fromShareLink,
+        onShowcaseChange,
         state: posterState,
         storyRoot: story,
         setOverlayInert(locked) {

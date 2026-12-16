@@ -44,7 +44,8 @@ blog-wrapped/
 │   └── api/
 │       ├── report.js              # GET  /api/report（JSON / SSE）
 │       ├── articles.js            # POST /api/articles（签名分批补全）
-│       └── config.js              # GET  /api/config（公开配置与示例快照）
+│       ├── config.js              # GET  /api/config（公开配置、混排示例与预合并快照）
+│       └── showcase.js            # POST /api/showcase（主动勾选展示到首页 / 撤下）
 ├── scripts/
 │   ├── dev-server.mjs             # 本地 / 自建 VPS Node.js 服务（内置 24h 磁盘缓存）
 │   ├── cf-deploy.mjs              # 可选 Cloudflare Workers KV 部署脚本
@@ -95,7 +96,8 @@ node scripts/crawl-cohort.mjs --input=blogs.txt --year=2026 --out=cohort-2026.js
 3. 展开下方 **高级设置 / 变量和机密**（或部署后在 **Settings → Variables and Secrets** 中添加）：
    - `BATCH_SIGNING_SECRET`（**必填**，建议选 Secret 加密）：长度 ≥ 16 位的随机字符串（推荐 `openssl rand -hex 32` 生成）。用于对 `/api/report` 签发、`/api/articles` 校验的后续批次令牌进行 HMAC-SHA256 签名；未配置时分批补全接口将返回 HTTP `503`。
    - `SITE_DOMAIN`（**可选**）：默认展示域名，例如 `blog-wrapped.example.com`。配置后，本地预览或 `*.workers.dev` / `*.pages.dev` 预览链接的海报底部会展示该域名；不填时，线上自定义域名也会自动读取当前访问域名展示。
-   - `EXAMPLE_BLOGS`（**可选**）：首页下方展示的示例分享卡片列表，支持逗号或换行分隔，直接填域名即可（最多 12 个），例如 `liudon.com, yufm.com`。不填时首页自动隐藏该区块；后续增删只需在 Cloudflare 后台修改变量，无需更新仓库代码（`wrangler.jsonc` 已启用 `keep_vars: true`，重复部署不会清空后台变量）。
+   - `EXAMPLE_BLOGS`（**可选**）：首页下方固定置顶的示例分享卡片列表，支持逗号或换行分隔，直接填域名即可（最多 12 个），例如 `liudon.com, yufm.com`。不填时首页在无最近上墙站点前自动隐藏该区块；后续增删只需在 Cloudflare 后台修改变量，无需更新仓库代码（`wrangler.jsonc` 已启用 `keep_vars: true`，重复部署不会清空后台变量）。
+   - `BLOCKED_BLOGS`（**可选**）：首页展示墙黑名单（逗号或换行分隔域名），用于随时一键下架异常站点，无需改动代码。
 4. **（可选）开启全球 24 小时 KV 持久缓存**（推荐在配置了 `EXAMPLE_BLOGS` 时开启，全球任意机房首次访问首页示例卡片均可秒开，超 24 小时自动后台刷新）：
    - 在 Cloudflare 后台 **Storage & Databases → Workers KV** 创建一个免费命名空间（如 `blog-wrapped-cache`）并复制其 **Namespace ID**；
    - 在 Worker 的 **Build settings → Build variables** 中添加 `WRAPPED_CACHE_KV_ID=<你的 Namespace ID>`，并将部署命令改为 `node scripts/cf-deploy.mjs`（无需把私密 ID 提交到仓库；不配置时自动回退到 24 小时边缘缓存）。

@@ -1,14 +1,20 @@
 /**
- * Shared 24-hour persistent report cache helpers (zero Node.js dependencies).
+ * Shared 24-hour persistent report, batch & opt-in recent showcase cache helpers (zero Node.js dependencies).
  * Works uniformly with:
  *  - Cloudflare KV (`env.WRAPPED_CACHE`) on Cloudflare Workers / Pages
  *  - Local disk JSON store on Node.js (`scripts/dev-server.mjs` / self-hosted VPS)
  */
 
+import { canonicalBlogCacheKey, DEFAULT_ANALYZE_LIMITS, normalizeBlogUrl } from './blog-analyzer-core.js';
+import { canonicalizeBatchItems } from './batch-token.js';
+
 export const REPORT_CACHE_VERSION = 'v6';
 export const REPORT_FRESH_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours fresh
 export const REFRESH_COOLDOWN_MS = 60 * 1000; // 60s anti-spam cooldown for forced refresh=1
 export const REPORT_STALE_TTL_SECONDS = 7 * 24 * 60 * 60; // Keep 7 days for stale-while-revalidate
+export const RECENT_TTL_MS = 7 * 24 * 60 * 60 * 1000; // Rolling 7-day retention for opted-in recent showcase
+export const MAX_SHOWCASE_CARDS = 6;
+export const MAX_RECENT_STORED = 12;
 
 export function normalizeSiteDomain(raw) {
   return String(raw || '')
@@ -63,6 +69,24 @@ export async function writePersistentReport(store, canonicalBlogKey, year, repor
   }
 }
 
+export async function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(String(text));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function computeBatchCacheHash({ mode, year, siteOrigin, items }) {
+  const normalizedSite = normalizeBlogUrl(String(siteOrigin || '').trim());
+  const canonicalItems = canonicalizeBatchItems(mode, items, DEFAULT_ANALYZE_LIMITS.batchSize);
+  const keySeed = JSON.stringify({
+    mode,
+    year: Number(year),
+    site: canonicalBlogCacheKey(normalizedSite),
+    items: canonicalItems,
+  });
+  return sha256Hex(keySeed);
+}
+
 export function batchStoreKey(hash) {
   return `batch:${REPORT_CACHE_VERSION}:${hash}`;
 }
@@ -93,4 +117,189 @@ export async function writePersistentBatch(store, hash, result, now = Date.now()
   } catch {
     return false;
   }
+}
+
+function postHrefKey(raw) {
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    return `${u.origin}${u.pathname.replace(/\/+$/, '') || '/'}${u.search}`.toLowerCase();
+  } catch {
+    return String(raw).trim().replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+function postTitleKey(date, title) {
+  return `${date}|${String(title || '').trim().toLowerCase().replace(/\s+/g, ' ')}`;
+}
+
+function applyCachedBatchToFeed(feed, batch) {
+  if (!feed || !Array.isArray(feed.posts) || !batch) return;
+  if (batch.mode === 'backfill' && Array.isArray(batch.posts) && batch.posts.length) {
+    const seenHref = new Set();
+    const seenTitle = new Set();
+    for (const p of feed.posts) {
+      if (p.href) seenHref.add(postHrefKey(p.href));
+      seenTitle.add(postTitleKey(p.date, p.title));
+    }
+    let added = 0;
+    for (const p of batch.posts) {
+      if (!p || !p.date || !p.title) continue;
+      const hk = p.href ? postHrefKey(p.href) : '';
+      const tk = postTitleKey(p.date, p.title);
+      if ((hk && seenHref.has(hk)) || seenTitle.has(tk)) continue;
+      if (hk) seenHref.add(hk);
+      seenTitle.add(tk);
+      feed.posts.push({
+        date: p.date,
+        ...(Number.isInteger(p.hour) ? { hour: p.hour } : {}),
+        title: p.title,
+        href: p.href || '',
+        words: p.words || 0,
+        summary: Boolean(p.summary),
+        tags: Array.isArray(p.tags) ? p.tags.slice(0, 20) : [],
+      });
+      added += 1;
+    }
+    if (added > 0) {
+      feed.posts.sort(
+        (a, b) =>
+          a.date.localeCompare(b.date) || (a.hour ?? -1) - (b.hour ?? -1) || a.title.localeCompare(b.title),
+      );
+    }
+  } else if (batch.mode === 'hydrate' && Array.isArray(batch.updates) && batch.updates.length) {
+    const byHref = new Map();
+    for (const p of feed.posts) {
+      if (p.href) byHref.set(postHrefKey(p.href), p);
+    }
+    for (const upd of batch.updates) {
+      if (!upd) continue;
+      const post =
+        (upd.href && byHref.get(postHrefKey(upd.href))) ||
+        (upd.finalUrl && byHref.get(postHrefKey(upd.finalUrl)));
+      if (!post) continue;
+      if ((upd.words || 0) > (post.words || 0)) post.words = upd.words;
+      if (!upd.summary && (upd.words || 0) > 0) post.summary = false;
+      if ((!post.tags || !post.tags.length) && Array.isArray(upd.tags) && upd.tags.length) {
+        post.tags = upd.tags.slice(0, 20);
+      }
+    }
+  }
+}
+
+/**
+ * If a cached feed has `pending` batches AND every batch is already persisted in `store`,
+ * merge them server-side so `/api/config` can deliver a 100% complete feed in 1 round-trip
+ * with zero client-side `/api/articles` follow-up calls.
+ */
+export async function hydrateFeedFromPersistentBatches(rawFeed, store, now = Date.now()) {
+  if (!rawFeed || !rawFeed.pending || !store) return rawFeed;
+  const pending = rawFeed.pending;
+  const chunkSize = Math.max(
+    1,
+    Math.min(DEFAULT_ANALYZE_LIMITS.batchSize, Number(pending.batchSize) || DEFAULT_ANALYZE_LIMITS.batchSize),
+  );
+  const rawBackfill = Array.isArray(pending.backfill) ? pending.backfill : [];
+  const normalBackfill = rawBackfill.filter((it) => !(typeof it === 'object' && it && it.timestamp == null));
+  const spikeBackfill = rawBackfill.filter((it) => typeof it === 'object' && it && it.timestamp == null);
+
+  const jobs = [];
+  for (const [mode, list] of [
+    ['backfill', normalBackfill],
+    ['backfill', spikeBackfill],
+    ['hydrate', Array.isArray(pending.hydrate) ? pending.hydrate : []],
+  ]) {
+    for (let i = 0; i < list.length; i += chunkSize) {
+      const items = canonicalizeBatchItems(mode, list.slice(i, i + chunkSize), chunkSize);
+      if (items.length) jobs.push({ mode, items });
+    }
+  }
+  if (!jobs.length) {
+    const cleaned = { ...rawFeed };
+    delete cleaned.pending;
+    return cleaned;
+  }
+
+  const cachedBatches = [];
+  for (const job of jobs) {
+    try {
+      const hash = await computeBatchCacheHash({
+        mode: job.mode,
+        year: pending.year,
+        siteOrigin: pending.origin,
+        items: job.items,
+      });
+      const hit = await readPersistentBatch(store, hash, now);
+      if (!hit) return rawFeed; // At least one batch not cached yet; fall back to normal signed pending flow
+      cachedBatches.push(hit);
+    } catch {
+      return rawFeed;
+    }
+  }
+
+  const merged = {
+    ...rawFeed,
+    posts: Array.isArray(rawFeed.posts) ? rawFeed.posts.map((p) => ({ ...p })) : [],
+  };
+  delete merged.pending;
+  for (const b of cachedBatches) applyCachedBatchToFeed(merged, b);
+  const truncated = Boolean(pending.truncated);
+  const baseIncomplete = Boolean(pending.baseIncomplete);
+  const failedBackfill = Number(pending.phase1BlockedBackfill) || 0;
+  const failedHydrate = Number(pending.phase1BlockedHydrate) || 0;
+  const isComplete = !truncated && !baseIncomplete && failedBackfill === 0 && failedHydrate === 0;
+  merged.incomplete = !isComplete;
+  merged.completeness = {
+    complete: isComplete,
+    truncated,
+    rssUnbackfilled: baseIncomplete,
+    failedBackfill,
+    failedHydrate,
+    failedBatches: 0,
+  };
+  return merged;
+}
+
+export function recentStoreKey(year) {
+  return `recent:${REPORT_CACHE_VERSION}:${year}`;
+}
+
+export async function readRecentBlogs(store, year, now = Date.now()) {
+  if (!store || typeof store.get !== 'function') return [];
+  try {
+    const raw = await store.get(recentStoreKey(year));
+    if (!raw) return [];
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((it) => it && typeof it.blog === 'string' && it.blog.trim() && now - Number(it.addedAt || 0) < RECENT_TTL_MS)
+      .slice(0, MAX_RECENT_STORED);
+  } catch {
+    return [];
+  }
+}
+
+export async function addRecentBlog(store, year, { blog, host }, now = Date.now()) {
+  if (!store || typeof store.put !== 'function' || !blog) return [];
+  const current = await readRecentBlogs(store, year, now);
+  const key = blog.trim().toLowerCase();
+  const next = [
+    { blog: blog.trim(), host: String(host || blog).trim().toLowerCase(), addedAt: now },
+    ...current.filter((it) => it.blog.toLowerCase() !== key),
+  ].slice(0, MAX_RECENT_STORED);
+  await store.put(recentStoreKey(year), JSON.stringify(next), {
+    expirationTtl: Math.floor(RECENT_TTL_MS / 1000),
+  });
+  return next;
+}
+
+export async function removeRecentBlog(store, year, blog, now = Date.now()) {
+  if (!store || typeof store.put !== 'function' || !blog) return [];
+  const current = await readRecentBlogs(store, year, now);
+  const key = blog.trim().toLowerCase();
+  const next = current.filter((it) => it.blog.toLowerCase() !== key);
+  await store.put(recentStoreKey(year), JSON.stringify(next), {
+    expirationTtl: Math.floor(RECENT_TTL_MS / 1000),
+  });
+  return next;
 }

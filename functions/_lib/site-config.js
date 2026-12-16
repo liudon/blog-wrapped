@@ -1,6 +1,6 @@
 /**
  * Runtime site configuration parsed from Cloudflare Workers / Pages environment variables.
- * Zero Node.js dependencies — shared across `functions/api/config.js`, `worker.js`, and `scripts/dev-server.mjs`.
+ * Zero Node.js dependencies — shared across `functions/api/*`, `worker.js`, and `scripts/dev-server.mjs`.
  */
 
 import { normalizeBlogUrl } from './blog-analyzer-core.js';
@@ -8,7 +8,7 @@ import { normalizeBlogUrl } from './blog-analyzer-core.js';
 const MAX_EXAMPLE_BLOGS = 12;
 const MAX_LABEL_LEN = 24;
 
-function toShareBlogParam(normalizedUrl) {
+export function toShareBlogParam(normalizedUrl) {
   const parsed = new URL(normalizedUrl);
   const host = parsed.host.toLowerCase();
   if (parsed.protocol === 'https:' && !parsed.port && parsed.pathname === '/' && !parsed.search) {
@@ -72,8 +72,52 @@ export function parseExampleBlogs(rawValue) {
   return examples;
 }
 
+/**
+ * Parse optional `BLOCKED_BLOGS` env var (comma / semicolon / newline separated domains or URLs)
+ * used to instantly hide unwanted blogs from the homepage showcase without touching code.
+ */
+export function parseBlockedBlogs(rawValue) {
+  const blocked = new Set();
+  const text = String(rawValue || '').trim();
+  if (!text) return blocked;
+  for (const token of text.split(/[,，;；\r\n]+/)) {
+    const trimmed = token.trim();
+    if (!trimmed) continue;
+    try {
+      const normalized = normalizeBlogUrl(trimmed);
+      const parsed = new URL(normalized);
+      blocked.add(parsed.host.toLowerCase());
+      blocked.add(parsed.hostname.toLowerCase());
+      blocked.add(toShareBlogParam(normalized).toLowerCase());
+    } catch {
+      blocked.add(trimmed.toLowerCase());
+    }
+  }
+  return blocked;
+}
+
+export function isBlockedBlog(blogOrUrl, blockedSet) {
+  if (!blockedSet || blockedSet.size === 0 || !blogOrUrl) return false;
+  const raw = String(blogOrUrl).trim();
+  if (!raw) return false;
+  if (blockedSet.has(raw.toLowerCase())) return true;
+  try {
+    const normalized = normalizeBlogUrl(raw);
+    const parsed = new URL(normalized);
+    return (
+      blockedSet.has(parsed.host.toLowerCase()) ||
+      blockedSet.has(parsed.hostname.toLowerCase()) ||
+      blockedSet.has(toShareBlogParam(normalized).toLowerCase())
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function buildPublicConfig(env = {}) {
+  const blocked = parseBlockedBlogs(env?.BLOCKED_BLOGS);
+  const examples = parseExampleBlogs(env?.EXAMPLE_BLOGS).filter((it) => !isBlockedBlog(it.blog, blocked));
   return {
-    examples: parseExampleBlogs(env?.EXAMPLE_BLOGS),
+    examples,
   };
 }

@@ -4,19 +4,27 @@
  *
  * Caching hierarchy:
  *  - L1: Cloudflare Edge Cache (`caches.default`, 24h per PoP)
- *  - L2: Optional Cloudflare KV (`env.WRAPPED_CACHE`, global 24h fresh + 7d stale-while-revalidate)
+ *  - L2: Optional Cloudflare KV (`env.WRAPPED_CACHE`, global 24h TTL + 60s refresh cooldown)
  */
 
 import { analyzeBlogCore, canonicalBlogCacheKey, DEFAULT_ANALYZE_LIMITS, normalizeBlogUrl } from '../_lib/blog-analyzer-core.js';
-import { hasValidSigningSecret, signPendingBatches } from '../_lib/batch-token.js';
+import {
+  hasValidSigningSecret,
+  SHOWCASE_TOKEN_TTL_MS,
+  signPendingBatches,
+  signShowcaseToken,
+} from '../_lib/batch-token.js';
 import {
   hasPhase1BlockedArticles,
   normalizeSiteDomain,
   readPersistentReport,
+  readRecentBlogs,
   writePersistentReport,
 } from '../_lib/report-cache.js';
+import { isBlockedBlog, parseBlockedBlogs, parseExampleBlogs, toShareBlogParam } from '../_lib/site-config.js';
 
 const CACHE_TTL_SECONDS = 86400; // 24h per normalized blog URL
+const MIN_SHOWCASE_POSTS = 6;
 
 function jsonResponse(status, payload, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
@@ -33,19 +41,47 @@ function encodeSse(event, data) {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
-async function attachSignedPending(report, secret, siteDomain = '') {
+async function attachResponseMeta(report, { secret, siteDomain = '', env = {}, kvStore = null, normalizedUrl = '', targetYear = 2026 }) {
   if (!report?.wrappedFeed) return report;
-  const withDomain = siteDomain
+  let nextFeed = siteDomain
     ? { ...report.wrappedFeed, serviceDomain: siteDomain }
-    : report.wrappedFeed;
-  if (!withDomain.pending) {
-    return siteDomain ? { ...report, wrappedFeed: withDomain } : report;
+    : { ...report.wrappedFeed };
+  let nextCoverage = report.coverage;
+
+  // Sign opt-in homepage showcase token when KV + signing secret are available and blog meets quality threshold
+  const postsInYear = Array.isArray(nextFeed.posts)
+    ? nextFeed.posts.filter((p) => String(p.date || '').startsWith(`${targetYear}-`)).length
+    : 0;
+  if (
+    kvStore &&
+    normalizedUrl &&
+    hasValidSigningSecret(secret) &&
+    !hasPhase1BlockedArticles(report) &&
+    postsInYear >= MIN_SHOWCASE_POSTS
+  ) {
+    const blocked = parseBlockedBlogs(env?.BLOCKED_BLOGS);
+    const blogSlug = toShareBlogParam(normalizedUrl);
+    const pinned = parseExampleBlogs(env?.EXAMPLE_BLOGS);
+    const isPinned = pinned.some((p) => p.blog.toLowerCase() === blogSlug.toLowerCase());
+    if (!isPinned && !isBlockedBlog(normalizedUrl, blocked)) {
+      try {
+        const exp = Date.now() + SHOWCASE_TOKEN_TTL_MS;
+        const sig = await signShowcaseToken({ blog: normalizedUrl, year: targetYear, exp, secret });
+        const recent = await readRecentBlogs(kvStore, targetYear);
+        nextFeed.showcaseToken = { blog: blogSlug, year: targetYear, exp, sig };
+        nextFeed.showcased = recent.some((r) => r.blog.toLowerCase() === blogSlug.toLowerCase());
+      } catch {}
+    }
+  }
+
+  if (!nextFeed.pending) {
+    return { ...report, wrappedFeed: nextFeed };
   }
   if (!hasValidSigningSecret(secret)) {
-    const pending = withDomain.pending;
+    const pending = nextFeed.pending;
     console.error('[api/report] Missing BATCH_SIGNING_SECRET env var; follow-up article batches disabled.');
-    const nextFeed = {
-      ...withDomain,
+    nextFeed = {
+      ...nextFeed,
       incomplete: true,
       completeness: {
         complete: false,
@@ -58,20 +94,17 @@ async function attachSignedPending(report, secret, siteDomain = '') {
       },
     };
     delete nextFeed.pending;
-    return {
-      ...report,
-      coverage: {
-        ...report.coverage,
-        pendingConfigError: '服务端未配置 BATCH_SIGNING_SECRET，已暂停后续分批补全',
-      },
-      wrappedFeed: nextFeed,
+    nextCoverage = {
+      ...report.coverage,
+      pendingConfigError: '服务端未配置 BATCH_SIGNING_SECRET，已暂停后续分批补全',
     };
+    return { ...report, coverage: nextCoverage, wrappedFeed: nextFeed };
   }
-  const signedPending = await signPendingBatches(withDomain.pending, { secret });
+  const signedPending = await signPendingBatches(nextFeed.pending, { secret });
   return {
     ...report,
     wrappedFeed: {
-      ...withDomain,
+      ...nextFeed,
       pending: signedPending,
     },
   };
@@ -151,6 +184,7 @@ export async function onRequestGet(context) {
   if (targetYear !== 2026) cacheKeyUrl.searchParams.set('year', String(targetYear));
   const cacheKey = new Request(cacheKeyUrl.href, { method: 'GET' });
   const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+  const metaOpts = { secret: signingSecret, siteDomain, env: context.env, kvStore, normalizedUrl, targetYear };
 
   // Unified 45-subrequest budget stays safely below Cloudflare Free Plan's 50-subrequest limit
   const analyzeOpts = {
@@ -164,7 +198,7 @@ export async function onRequestGet(context) {
       const cached = await edgeCache.match(cacheKey);
       if (cached) {
         const data = await cached.json();
-        const signedReport = await attachSignedPending(data.report, signingSecret, siteDomain);
+        const signedReport = await attachResponseMeta(data.report, metaOpts);
         return respondCachedReport(signedReport, wantStream);
       }
     }
@@ -181,7 +215,7 @@ export async function onRequestGet(context) {
           );
           context.waitUntil(edgeCache.put(cacheKey, cacheable).catch(() => {}));
         }
-        const signedReport = await attachSignedPending(hit.report, signingSecret, siteDomain);
+        const signedReport = await attachResponseMeta(hit.report, metaOpts);
         return respondCachedReport(signedReport, wantStream);
       }
     }
@@ -190,7 +224,7 @@ export async function onRequestGet(context) {
     // guarded by a 60s cooldown to prevent rapid-fire origin hammering.
     const hit = await readPersistentReport(kvStore, canonicalKey, targetYear);
     if (hit?.report && hit.withinCooldown) {
-      const signedReport = await attachSignedPending(hit.report, signingSecret, siteDomain);
+      const signedReport = await attachResponseMeta(hit.report, metaOpts);
       return respondCachedReport(signedReport, wantStream);
     }
   }
@@ -210,13 +244,16 @@ export async function onRequestGet(context) {
           waitUntil: context.waitUntil,
         });
       }
-      const signedReport = await attachSignedPending(report, signingSecret, siteDomain);
+      const signedReport = await attachResponseMeta(report, metaOpts);
       return jsonResponse(
         200,
         { report: signedReport, cached: false },
         {
           'Cache-Control':
-            !cacheableReport || signedReport?.wrappedFeed?.pending || signedReport?.coverage?.pendingConfigError
+            !cacheableReport ||
+            signedReport?.wrappedFeed?.pending ||
+            signedReport?.wrappedFeed?.showcaseToken ||
+            signedReport?.coverage?.pendingConfigError
               ? 'no-store'
               : 'public, max-age=300',
         },
@@ -251,7 +288,7 @@ export async function onRequestGet(context) {
         edgeCache,
         cacheKey,
       });
-      const signedReport = await attachSignedPending(report, signingSecret, siteDomain);
+      const signedReport = await attachResponseMeta(report, metaOpts);
       await writer.write(encoder.encode(encodeSse('complete', { report: signedReport, cached: false })));
     } catch (error) {
       await writer.write(
