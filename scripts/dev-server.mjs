@@ -13,6 +13,16 @@ import zlib from 'node:zlib';
 import { analyzeBlog, fetchArticleBatch, normalizeBlogUrl } from './analyze-blog.mjs';
 import { canonicalBlogCacheKey, DEFAULT_ANALYZE_LIMITS } from '../functions/_lib/blog-analyzer-core.js';
 import {
+  hasPhase1BlockedArticles,
+  normalizeSiteDomain,
+  readPersistentBatch,
+  readPersistentReport,
+  REPORT_FRESH_TTL_MS,
+  writePersistentBatch,
+  writePersistentReport,
+} from '../functions/_lib/report-cache.js';
+import { buildPublicConfig } from '../functions/_lib/site-config.js';
+import {
   BATCH_TOKEN_TTL_MS,
   canonicalizeBatchItems,
   signBatchToken,
@@ -22,29 +32,62 @@ import {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
+const CACHE_DIR = path.resolve(process.env.CACHE_DIR || path.join(ROOT, '.cache', 'reports'));
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 4321);
 
-const REPORT_CACHE_TTL_MS = 10 * 60 * 1000;
-const reportCache = new Map();
+const REPORT_CACHE_TTL_MS = REPORT_FRESH_TTL_MS; // 24h persistent disk cache
 const articlesCache = new Map();
-const SITE_DOMAIN = String(process.env.SITE_DOMAIN || '')
-  .trim()
-  .replace(/^https?:\/\//i, '')
-  .replace(/\/+$/, '')
-  .toLowerCase();
+const refreshingKeys = new Set();
+const SITE_DOMAIN = normalizeSiteDomain(process.env.SITE_DOMAIN || '');
 const SIGNING_SECRET =
   process.env.BATCH_SIGNING_SECRET && process.env.BATCH_SIGNING_SECRET.trim().length >= 16
     ? process.env.BATCH_SIGNING_SECRET.trim()
     : crypto.randomBytes(32).toString('hex');
 
-function hasPhase1BlockedArticles(report) {
-  const wf = report?.wrappedFeed;
-  if (!wf) return false;
-  if (wf.pending) {
-    return (wf.pending.phase1BlockedBackfill || 0) > 0 || (wf.pending.phase1BlockedHydrate || 0) > 0;
-  }
-  return (wf.completeness?.failedBackfill || 0) > 0 || (wf.completeness?.failedHydrate || 0) > 0;
+function diskFilePath(key) {
+  const hash = crypto.createHash('sha256').update(key).digest('hex');
+  return path.join(CACHE_DIR, `${hash}.json`);
+}
+
+const diskReportStore = {
+  async get(key) {
+    try {
+      const file = diskFilePath(key);
+      if (!fs.existsSync(file)) return null;
+      return fs.readFileSync(file, 'utf8');
+    } catch {
+      return null;
+    }
+  },
+  async put(key, value) {
+    try {
+      fs.mkdirSync(CACHE_DIR, { recursive: true });
+      const file = diskFilePath(key);
+      const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmp, value, 'utf8');
+      fs.renameSync(tmp, file);
+    } catch {}
+  },
+};
+
+function scheduleBackgroundRefresh(rawUrl, canonicalKey, targetYear) {
+  const dedup = `${canonicalKey}#${targetYear}`;
+  if (refreshingKeys.has(dedup)) return;
+  refreshingKeys.add(dedup);
+  analyzeBlog(rawUrl, { year: targetYear, ...DEFAULT_ANALYZE_LIMITS })
+    .then(async (fresh) => {
+      if (!hasPhase1BlockedArticles(fresh)) {
+        await writePersistentReport(diskReportStore, canonicalKey, targetYear, fresh);
+        console.log(`[cache] Refreshed 24h disk cache for ${canonicalKey} (${targetYear})`);
+      }
+    })
+    .catch((err) => {
+      console.warn(`[cache] Background refresh failed for ${canonicalKey}: ${err?.message || err}`);
+    })
+    .finally(() => {
+      refreshingKeys.delete(dedup);
+    });
 }
 
 async function attachSignedPending(report) {
@@ -131,13 +174,13 @@ async function handleReportApi(req, res, parsedUrl) {
     return;
   }
 
-  const cacheKey = `${canonicalBlogCacheKey(normalizedTarget)}#${targetYear}`;
-  const cached = reportCache.get(cacheKey);
-  if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+  const canonicalKey = canonicalBlogCacheKey(normalizedTarget);
+  const cached = !forceRefresh ? await readPersistentReport(diskReportStore, canonicalKey, targetYear) : null;
+  if (cached?.report && !cached.stale) {
     const signedReport = await attachSignedPending(cached.report);
     const hasPending = Boolean(signedReport?.wrappedFeed?.pending?.batches?.length);
     const elapsed = (performance.now() - startedAt).toFixed(1);
-    console.log(`[api] GET /api/report?url=${rawTarget}${wantStream ? '&stream=1' : ''} -> 200 (cached) ${elapsed}ms`);
+    console.log(`[api] GET /api/report?url=${rawTarget}${wantStream ? '&stream=1' : ''} -> 200 (disk) ${elapsed}ms`);
     if (wantStream) {
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
@@ -182,7 +225,7 @@ async function handleReportApi(req, res, parsedUrl) {
         onProgress: (info) => writeSse(res, 'progress', info),
       });
       if (!hasPhase1BlockedArticles(report)) {
-        reportCache.set(cacheKey, { expiresAt: Date.now() + REPORT_CACHE_TTL_MS, report });
+        await writePersistentReport(diskReportStore, canonicalKey, targetYear, report);
       }
       const signedReport = await attachSignedPending(report);
       const elapsed = Math.round(performance.now() - startedAt);
@@ -206,7 +249,7 @@ async function handleReportApi(req, res, parsedUrl) {
       ...DEFAULT_ANALYZE_LIMITS,
     });
     if (!hasPhase1BlockedArticles(report)) {
-      reportCache.set(cacheKey, { expiresAt: Date.now() + REPORT_CACHE_TTL_MS, report });
+      await writePersistentReport(diskReportStore, canonicalKey, targetYear, report);
     }
     const signedReport = await attachSignedPending(report);
     const elapsed = Math.round(performance.now() - startedAt);
@@ -289,11 +332,16 @@ async function handleArticlesApi(req, res) {
     site: canonicalBlogCacheKey(normalizedSite),
     items,
   });
-  const cached = articlesCache.get(cacheKey);
-  if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+  const batchHash = crypto.createHash('sha256').update(cacheKey).digest('hex');
+  const cached = !forceRefresh
+    ? articlesCache.get(cacheKey)?.expiresAt > Date.now()
+      ? articlesCache.get(cacheKey).result
+      : await readPersistentBatch(diskReportStore, batchHash)
+    : null;
+  if (cached) {
     const elapsed = (performance.now() - startedAt).toFixed(1);
-    console.log(`[api] POST /api/articles (${mode}, ${items.length}) -> 200 (cached) ${elapsed}ms`);
-    sendJson(res, 200, { ...cached.result, cached: true });
+    console.log(`[api] POST /api/articles (${mode}, ${items.length}) -> 200 (disk-cached) ${elapsed}ms`);
+    sendJson(res, 200, { ...cached, cached: true });
     return;
   }
 
@@ -321,6 +369,7 @@ async function handleArticlesApi(req, res) {
     }
     if (result.complete) {
       articlesCache.set(cacheKey, { expiresAt: Date.now() + REPORT_CACHE_TTL_MS, result });
+      await writePersistentBatch(diskReportStore, batchHash, result);
     }
     const elapsed = Math.round(performance.now() - startedAt);
     console.log(
@@ -344,6 +393,31 @@ const server = http.createServer((req, res) => {
   }
   if (parsed.pathname === '/api/articles') {
     handleArticlesApi(req, res);
+    return;
+  }
+  if (parsed.pathname === '/api/config') {
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { error: '仅支持 GET 请求' });
+      return;
+    }
+    const base = buildPublicConfig(process.env);
+    Promise.all(
+      base.examples.map(async (item) => {
+        try {
+          const normalizedUrl = normalizeBlogUrl(item.blog);
+          const canonicalKey = canonicalBlogCacheKey(normalizedUrl);
+          const hit = await readPersistentReport(diskReportStore, canonicalKey, 2026);
+          if (hit?.report?.wrappedFeed) {
+            if (hit.stale) scheduleBackgroundRefresh(normalizedUrl, canonicalKey, 2026);
+            const signedReport = await attachSignedPending(hit.report);
+            return { ...item, feed: signedReport.wrappedFeed };
+          }
+        } catch {}
+        return item;
+      }),
+    )
+      .then((examples) => sendJson(res, 200, { examples }))
+      .catch(() => sendJson(res, 200, base));
     return;
   }
 

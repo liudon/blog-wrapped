@@ -38,12 +38,16 @@ blog-wrapped/
 ├── functions/
 │   ├── _lib/
 │   │   ├── blog-analyzer-core.js  # 零 Node 依赖的博客采集与正文解析内核
-│   │   └── batch-token.js         # Web Crypto HMAC-SHA256 批次签名与验签
+│   │   ├── batch-token.js         # Web Crypto HMAC-SHA256 批次签名与验签
+│   │   ├── report-cache.js        # 24 小时持久化缓存抽象（KV / 本地磁盘）
+│   │   └── site-config.js         # 运行时环境变量解析（首页示例博客等）
 │   └── api/
 │       ├── report.js              # GET  /api/report（JSON / SSE）
-│       └── articles.js            # POST /api/articles（签名分批补全）
+│       ├── articles.js            # POST /api/articles（签名分批补全）
+│       └── config.js              # GET  /api/config（公开配置与示例快照）
 ├── scripts/
-│   ├── dev-server.mjs             # 本地开发服务器
+│   ├── dev-server.mjs             # 本地 / 自建 VPS Node.js 服务（内置 24h 磁盘缓存）
+│   ├── cf-deploy.mjs              # 可选 Cloudflare Workers KV 部署脚本
 │   ├── analyze-blog.mjs           # 单站 CLI 调试脚本
 │   └── crawl-cohort.mjs           # 年度排名分位数离线校准脚本
 └── tests/
@@ -91,15 +95,25 @@ node scripts/crawl-cohort.mjs --input=blogs.txt --year=2026 --out=cohort-2026.js
 3. 展开下方 **高级设置 / 变量和机密**（或部署后在 **Settings → Variables and Secrets** 中添加）：
    - `BATCH_SIGNING_SECRET`（**必填**，建议选 Secret 加密）：长度 ≥ 16 位的随机字符串（推荐 `openssl rand -hex 32` 生成）。用于对 `/api/report` 签发、`/api/articles` 校验的后续批次令牌进行 HMAC-SHA256 签名；未配置时分批补全接口将返回 HTTP `503`。
    - `SITE_DOMAIN`（**可选**）：默认展示域名，例如 `blog-wrapped.example.com`。配置后，本地预览或 `*.workers.dev` / `*.pages.dev` 预览链接的海报底部会展示该域名；不填时，线上自定义域名也会自动读取当前访问域名展示。
-4. 点击 **部署**，完成后在 **Settings → Domains & Routes** 绑定自定义域名即可。
+   - `EXAMPLE_BLOGS`（**可选**）：首页下方展示的示例分享卡片列表，支持逗号或换行分隔，直接填域名即可（最多 12 个），例如 `liudon.com, yufm.com`。不填时首页自动隐藏该区块；后续增删只需在 Cloudflare 后台修改变量，无需更新仓库代码（`wrangler.jsonc` 已启用 `keep_vars: true`，重复部署不会清空后台变量）。
+4. **（可选）开启全球 24 小时 KV 持久缓存**（推荐在配置了 `EXAMPLE_BLOGS` 时开启，全球任意机房首次访问首页示例卡片均可秒开，超 24 小时自动后台刷新）：
+   - 在 Cloudflare 后台 **Storage & Databases → Workers KV** 创建一个免费命名空间（如 `blog-wrapped-cache`）并复制其 **Namespace ID**；
+   - 在 Worker 的 **Build settings → Build variables** 中添加 `WRAPPED_CACHE_KV_ID=<你的 Namespace ID>`，并将部署命令改为 `node scripts/cf-deploy.mjs`（无需把私密 ID 提交到仓库；不配置时自动回退到 24 小时边缘缓存）。
+5. 点击 **部署**，完成后在 **Settings → Domains & Routes** 绑定自定义域名即可。
 
 ### 方式 B：Cloudflare Pages
 
 1. 在 Cloudflare Dashboard 选择 **Workers & Pages → 创建 → Pages → 连接到 Git**，选择 `blog-wrapped`。
 2. 构建配置：**Framework preset** 选 `None`、**Build command** 留空、**Build output directory** 填 `public`。
-3. 在 **Settings → Environment variables（Production & Preview）** 添加上述 `BATCH_SIGNING_SECRET`（必填）与 `SITE_DOMAIN`（可选），绑定自定义域名即可。
+3. 在 **Settings → Environment variables（Production & Preview）** 添加上述 `BATCH_SIGNING_SECRET`（必填）、`SITE_DOMAIN`（可选）与 `EXAMPLE_BLOGS`（可选）；如需全球 24 小时持久缓存，可在 **Settings → Bindings** 直接绑定名为 `WRAPPED_CACHE` 的 KV 命名空间。绑定自定义域名即可。
 
-> Fork 本仓库后无需改动任何源码即可一键部署；本地调试如需指定默认域名，可直接运行 `SITE_DOMAIN=blog-wrapped.example.com npm run dev`。
+### 方式 C：自建 VPS / 本地 Node.js
+
+本地或 VPS 上运行 `scripts/dev-server.mjs` 时，程序会自动将分析结果写入本地磁盘 `.cache/reports/`（可通过 `CACHE_DIR` 自定义目录），每 24 小时自动后台重采刷新：
+
+```bash
+PORT=4321 SITE_DOMAIN=blog-wrapped.example.com EXAMPLE_BLOGS="流动|liudon.com,慢墨|yufm.com" npm run dev
+```
 
 ---
 

@@ -21,6 +21,7 @@ import {
   signBatchToken,
   verifyBatchToken,
 } from '../_lib/batch-token.js';
+import { readPersistentBatch, writePersistentBatch } from '../_lib/report-cache.js';
 
 const CACHE_TTL_SECONDS = 86400; // 24h for complete batches only
 const MAX_BODY_BYTES = 32 * 1024;
@@ -102,20 +103,38 @@ export async function onRequestPost(context) {
   }
 
   const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+  const kvStore = context.env?.WRAPPED_CACHE || null;
   let cacheKey = null;
+  let batchHash = '';
 
-  if (edgeCache && typeof crypto !== 'undefined' && crypto.subtle) {
+  if ((edgeCache || kvStore) && typeof crypto !== 'undefined' && crypto.subtle) {
     const keySeed = JSON.stringify({
       mode,
       year,
       site: canonicalBlogCacheKey(normalizedSite),
       items,
     });
-    const hash = await sha256Hex(keySeed);
-    cacheKey = new Request(new URL(`/_cache/articles/${hash}`, incomingUrl.origin).href, { method: 'GET' });
-    if (!forceRefresh) {
-      const cached = await edgeCache.match(cacheKey);
-      if (cached) return cached;
+    batchHash = await sha256Hex(keySeed);
+    if (edgeCache) {
+      cacheKey = new Request(new URL(`/_cache/articles/${batchHash}`, incomingUrl.origin).href, { method: 'GET' });
+      if (!forceRefresh) {
+        const cached = await edgeCache.match(cacheKey);
+        if (cached) return cached;
+      }
+    }
+    if (kvStore && !forceRefresh) {
+      const kvHit = await readPersistentBatch(kvStore, batchHash);
+      if (kvHit) {
+        const kvRes = jsonResponse(
+          200,
+          { ...kvHit, cached: true },
+          { 'Cache-Control': `public, max-age=300, s-maxage=${CACHE_TTL_SECONDS}` },
+        );
+        if (edgeCache && cacheKey && context.waitUntil) {
+          context.waitUntil(edgeCache.put(cacheKey, kvRes.clone()).catch(() => {}));
+        }
+        return kvRes;
+      }
     }
   }
 
@@ -154,9 +173,16 @@ export async function onRequestPost(context) {
       : { 'Cache-Control': 'no-store' };
     const res = jsonResponse(200, payload, cacheHeaders);
 
-    // Only cache 100% complete batches so transient failures never poison Edge Cache
-    if (result.complete && edgeCache && cacheKey && context.waitUntil) {
-      context.waitUntil(edgeCache.put(cacheKey, res.clone()));
+    // Only cache 100% complete batches so transient failures never poison caches
+    if (result.complete) {
+      const tasks = [];
+      if (edgeCache && cacheKey) tasks.push(edgeCache.put(cacheKey, res.clone()).catch(() => {}));
+      if (kvStore && batchHash) tasks.push(writePersistentBatch(kvStore, batchHash, result));
+      if (tasks.length) {
+        const all = Promise.all(tasks);
+        if (context.waitUntil) context.waitUntil(all);
+        else await all;
+      }
     }
     return res;
   } catch (error) {

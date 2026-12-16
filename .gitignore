@@ -1,6 +1,8 @@
 .DS_Store
 node_modules/
 .wrangler/
+.wrangler.deploy.json
 .dev.vars
+.cache/
 *.log
 *.checkpoint.jsonl

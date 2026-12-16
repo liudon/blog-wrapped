@@ -1,6 +1,7 @@
 import { summarize, shareableBlogParam } from './stats.js'
 import { completeWrappedFeed } from './batch-runner.js'
 import { openStory, prologue } from './story.js'
+import { drawPoster, layoutNames } from './poster.js'
 
 const REPORT_YEAR = 2026
 const $ = id => document.getElementById(id)
@@ -8,6 +9,8 @@ const url = $('url')
 const form = $('generate')
 const error = $('error')
 const help = $('help')
+const examplesSection = $('examples-section')
+const gallery = $('examples')
 
 $('copyright').textContent = REPORT_YEAR
 $('headline-year').textContent = $('cover-date').textContent = REPORT_YEAR
@@ -23,6 +26,231 @@ let source = ''
 let lastFeed = null
 let controller
 let closeStory
+let examplesLoaded = false
+
+const EXAMPLE_CACHE_TTL_MS = 30 * 60 * 1000
+const EXAMPLE_STYLES = [
+  { layout: 0, palette: 0 }, // 暗黑拼贴
+  { layout: 1, palette: 1 }, // 荧光绿大字
+  { layout: 2, palette: 2 }, // 高亮粉画报
+  { layout: 3, palette: 4 }, // 纸白格纸
+  { layout: 0, palette: 3 }, // 电光蓝拼贴
+  { layout: 2, palette: 0 }, // 暗黑画报
+]
+const exampleFeeds = new Map()
+const renderedExampleCards = []
+
+function exampleCacheKey(blog) {
+  return `bw:example:v1:${REPORT_YEAR}:${blog.toLowerCase()}`
+}
+
+function readCachedExampleFeed(blog) {
+  try {
+    const raw = localStorage.getItem(exampleCacheKey(blog))
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || !parsed.feed || parsed.expiresAt <= Date.now()) {
+      localStorage.removeItem(exampleCacheKey(blog))
+      return null
+    }
+    return parsed.feed
+  } catch {
+    return null
+  }
+}
+
+function writeCachedExampleFeed(blog, feed) {
+  try {
+    localStorage.setItem(
+      exampleCacheKey(blog),
+      JSON.stringify({ expiresAt: Date.now() + EXAMPLE_CACHE_TTL_MS, feed }),
+    )
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+function preloadAvatar(data) {
+  if (!data?.avatar) return Promise.resolve()
+  if (data._avatarImg?.complete && data._avatarImg.naturalWidth > 0) return Promise.resolve()
+  return new Promise((resolve) => {
+    const img = new Image()
+    let settled = false
+    const done = () => {
+      if (settled) return
+      settled = true
+      resolve()
+    }
+    const timer = setTimeout(done, 2500)
+    img.onload = () => { clearTimeout(timer); done() }
+    img.onerror = () => { clearTimeout(timer); done() }
+    img.src = data.avatar
+    data._avatarImg = img
+    if (img.complete) { clearTimeout(timer); done() }
+  })
+}
+
+async function fetchExampleFeed(blog) {
+  const cached = readCachedExampleFeed(blog)
+  if (cached) return cached
+  const endpoint = `/api/report?url=${encodeURIComponent(blog)}&year=${encodeURIComponent(REPORT_YEAR)}`
+  const response = await fetch(endpoint, { headers: { Accept: 'application/json' } })
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  const payload = await response.json()
+  const rawFeed = payload?.report?.wrappedFeed
+  if (!rawFeed) throw new Error('Empty wrappedFeed')
+  const feed = await completePendingBatches(rawFeed, REPORT_YEAR)
+  if (!feed.incomplete) writeCachedExampleFeed(blog, feed)
+  return feed
+}
+
+document.fonts?.ready?.then(() => {
+  for (const entry of renderedExampleCards) {
+    if (entry.canvas.isConnected) {
+      drawPoster(entry.canvas, entry.data, entry.layout, entry.palette, 2)
+    }
+  }
+})
+
+function buildExampleCard(item, index) {
+  const blog = item.blog.trim()
+  const host = (typeof item.host === 'string' && item.host.trim()) || blog
+  const label = typeof item.label === 'string' ? item.label.trim() : ''
+  const style = EXAMPLE_STYLES[index % EXAMPLE_STYLES.length]
+
+  const card = document.createElement('a')
+  card.className = 'sample is-loading'
+  card.style.setProperty('--order', index)
+  card.href = `${location.pathname}?blog=${encodeURIComponent(blog)}&year=${encodeURIComponent(REPORT_YEAR)}`
+  card.setAttribute('aria-label', `播放 ${label || host} 的 ${REPORT_YEAR} 年报`)
+
+  const frame = document.createElement('div')
+  frame.className = 'sample-frame'
+
+  const canvas = document.createElement('canvas')
+  canvas.setAttribute('aria-hidden', 'true')
+  frame.appendChild(canvas)
+
+  const placeholder = document.createElement('div')
+  placeholder.className = 'sample-placeholder'
+  placeholder.setAttribute('aria-hidden', 'true')
+  const skelHead = document.createElement('div')
+  skelHead.className = 'sample-skel-head'
+  const skelAvatar = document.createElement('span')
+  skelAvatar.className = 'skel-avatar'
+  const skelLines = document.createElement('span')
+  skelLines.className = 'skel-lines'
+  const skelName = document.createElement('span')
+  skelName.className = 'skel-name'
+  skelName.textContent = label || host
+  const skelHost = document.createElement('span')
+  skelHost.className = 'skel-host'
+  skelHost.textContent = host
+  skelLines.append(skelName, skelHost)
+  skelHead.append(skelAvatar, skelLines)
+
+  const skelBlocks = document.createElement('div')
+  skelBlocks.className = 'sample-skel-blocks'
+  skelBlocks.innerHTML = `<span class="skel-box lime"></span><span class="skel-box pink"></span>`
+  const skelRow = document.createElement('div')
+  skelRow.className = 'sample-skel-row'
+  skelRow.innerHTML = `<span class="skel-mini"></span><span class="skel-mini"></span><span class="skel-mini"></span>`
+  const skelTip = document.createElement('span')
+  skelTip.className = 'sample-skel-tip'
+  skelTip.textContent = `正在读取 ${REPORT_YEAR} 年报…`
+
+  placeholder.append(skelHead, skelBlocks, skelRow, skelTip)
+  frame.appendChild(placeholder)
+  card.appendChild(frame)
+
+  card.onclick = (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+    event.preventDefault()
+    const readyFeed = exampleFeeds.get(blog)
+    if (readyFeed) {
+      show(readyFeed, `${blog}@${REPORT_YEAR}`, { push: true, fromShareLink: true, rawInput: blog })
+      return
+    }
+    submit({ push: true, fromShareLink: true, rawTarget: blog })
+  }
+
+  return {
+    card,
+    canvas,
+    skelTip,
+    blog,
+    host,
+    label,
+    style,
+    embeddedFeed: item.feed && typeof item.feed === 'object' ? item.feed : null,
+  }
+}
+
+async function hydrateExampleCard(slot) {
+  try {
+    let feed = slot.embeddedFeed
+    if (feed) {
+      if (feed.pending) feed = await completePendingBatches(feed, REPORT_YEAR)
+      if (!feed.incomplete) writeCachedExampleFeed(slot.blog, feed)
+    } else {
+      feed = await fetchExampleFeed(slot.blog)
+    }
+    const data = summarize(feed, REPORT_YEAR)
+    if (!data) throw new Error('No posts in target year')
+    exampleFeeds.set(slot.blog, feed)
+    await Promise.all([preloadAvatar(data), document.fonts?.ready?.catch(() => {})])
+    drawPoster(slot.canvas, data, slot.style.layout, slot.style.palette, 2)
+    renderedExampleCards.push({
+      canvas: slot.canvas,
+      data,
+      layout: slot.style.layout,
+      palette: slot.style.palette,
+    })
+    const displayName = slot.label || data.title || slot.host
+    slot.card.setAttribute(
+      'aria-label',
+      `播放 ${displayName} 的 ${data.year} 年报，${layoutNames[slot.style.layout]}版，年度称号${data.badge.name}`,
+    )
+    slot.card.classList.remove('is-loading', 'is-error')
+  } catch {
+    slot.card.classList.remove('is-loading')
+    slot.card.classList.add('is-error')
+    slot.skelTip.textContent = `点击查看 ${REPORT_YEAR} 年报`
+  }
+}
+
+function renderExamples(items) {
+  if (!examplesSection || !gallery) return
+  gallery.replaceChildren()
+  renderedExampleCards.length = 0
+  const valid = Array.isArray(items)
+    ? items.filter((it) => it && typeof it.blog === 'string' && it.blog.trim())
+    : []
+  if (!valid.length) {
+    examplesSection.hidden = true
+    return
+  }
+  gallery.dataset.count = String(valid.length)
+  const slots = valid.map((item, i) => buildExampleCard(item, i))
+  const frag = document.createDocumentFragment()
+  for (const slot of slots) frag.appendChild(slot.card)
+  gallery.appendChild(frag)
+  examplesSection.hidden = false
+  for (const slot of slots) hydrateExampleCard(slot)
+}
+
+async function loadExamples() {
+  if (examplesLoaded || !examplesSection || !gallery) return
+  examplesLoaded = true
+  try {
+    const res = await fetch('/api/config', { headers: { Accept: 'application/json' } })
+    if (!res.ok) return
+    const payload = await res.json()
+    renderExamples(payload?.examples)
+  } catch {
+    // Optional UI enhancement: fail silently if config endpoint is unavailable
+  }
+}
 function showError(message) {
   error.textContent = message
   error.hidden = false
@@ -96,6 +324,7 @@ function syncRoute() {
   } else if (location.hash.startsWith('#demo')) {
     history.replaceState(null, '', location.pathname)
   }
+  loadExamples()
 }
 window.addEventListener('popstate', syncRoute)
 
@@ -178,9 +407,9 @@ async function fetchReportViaBackend(targetUrl, targetYear, signal, onProgress) 
   return completePendingBatches(finalFeed, targetYear, signal, onProgress)
 }
 
-async function submit({ push = true, fromShareLink = false } = {}) {
+async function submit({ push = true, fromShareLink = false, rawTarget = '' } = {}) {
   if (controller) return controller.abort()
-  const key = url.value.trim()
+  const key = (rawTarget || url.value).trim()
   if (!key) {
     showError('请先输入博客地址。')
     return url.focus()

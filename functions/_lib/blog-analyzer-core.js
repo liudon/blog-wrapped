@@ -386,20 +386,31 @@ export async function safeFetchText(
 
 async function fetchFaviconDataUrl(
   faviconUrl,
-  { fetchImpl = fetch, assertHostname = async () => {}, budget = null, timeoutMs = 6000, maxBytes = 1500 * 1024 } = {},
+  { fetchImpl = fetch, assertHostname = async () => {}, budget = null, referer = '', timeoutMs = 6000, maxBytes = 1500 * 1024 } = {},
 ) {
   if (!faviconUrl) return '';
   if (/^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml|x-icon|vnd\.microsoft\.icon|avif)(?:;[^,]*)?,/i.test(faviconUrl)) {
     return faviconUrl.length <= 200 * 1024 ? faviconUrl : '';
   }
   try {
+    const headers = { 'User-Agent': USER_AGENT, Accept: 'image/*,*/*;q=0.8' };
+    if (referer) {
+      try {
+        const refUrl = new URL(referer);
+        const targetUrl = new URL(faviconUrl);
+        // Follow strict-origin-when-cross-origin: send origin Referer without downgrading https -> http
+        if (refUrl.protocol === 'http:' || targetUrl.protocol === 'https:') {
+          headers.Referer = `${refUrl.origin}/`;
+        }
+      } catch {}
+    }
     const { res, finalUrl, signal, cleanup } = await fetchWithBudgetAndRedirects(faviconUrl, {
       timeoutMs,
       fetchImpl,
       assertHostname,
       budget,
       maxRedirects: 2,
-      headers: { 'User-Agent': USER_AGENT, Accept: 'image/*,*/*;q=0.8' },
+      headers,
     });
     try {
       if (!res.ok) {
@@ -2550,7 +2561,7 @@ export async function analyzeBlogCore(rawUrl, options = {}) {
       ].filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx);
       for (const candidate of iconPool.slice(0, 5)) {
         if (budget.remaining <= 0) break;
-        const got = await fetchFaviconDataUrl(candidate, { fetchImpl, assertHostname, budget });
+        const got = await fetchFaviconDataUrl(candidate, { fetchImpl, assertHostname, budget, referer: origin });
         if (got) return got;
       }
       return '';

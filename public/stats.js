@@ -121,12 +121,15 @@ export function summarize(feed, year) {
   const posts = feed.posts.filter(p => p.date.startsWith(year + '-'))
   if (!posts.length) return null
   const months = Array(12).fill(0)
+  const monthWords = Array(12).fill(0)
   const weekdays = Array(7).fill(0)
   const days = new Map()
   let words = 0
   let longest = posts[0]
   for (const post of posts) {
-    months[Number(post.date.slice(5, 7)) - 1]++
+    const mIdx = Number(post.date.slice(5, 7)) - 1
+    months[mIdx]++
+    monthWords[mIdx] += post.words || 0
     weekdays[(new Date(post.date).getUTCDay() + 6) % 7]++
     days.set(post.date, (days.get(post.date) ?? 0) + 1)
     words += post.words
@@ -145,7 +148,14 @@ export function summarize(feed, year) {
     }
     previous = time
   }
-  const peak = months.indexOf(Math.max(...months))
+  const maxMonthCount = Math.max(...months)
+  const tiedIndices = months.map((c, idx) => (c === maxMonthCount && c > 0 ? idx : -1)).filter(idx => idx >= 0)
+  let peak = tiedIndices[0] ?? 0
+  for (const idx of tiedIndices.slice(1)) {
+    if (monthWords[idx] > monthWords[peak] || (monthWords[idx] === monthWords[peak] && idx > peak)) {
+      peak = idx
+    }
+  }
   const weekday = weekdays.indexOf(Math.max(...weekdays))
   const activeMonths = months.filter(Boolean).length
   const weeks = weeklyActivity(year, days)
@@ -153,26 +163,24 @@ export function summarize(feed, year) {
   const span = (Date.parse(posts.at(-1).date) - Date.parse(posts[0].date)) / 86400000
   const fullTextPosts = posts.filter(p => !p.summary && p.words > 0).length
   const partial = fullTextPosts < Math.ceil(posts.length * .6)
-  const tiedMonths = months.map((c, idx) => (c === months[peak] && c > 0 ? idx + 1 : 0)).filter(Boolean)
-  const monthMode = tiedMonths.length >= 3
-    ? 'steady'
-    : tiedMonths.length === 2
-      ? 'dual'
-      : 'single'
+  const tiedMonths = tiedIndices.map(idx => idx + 1)
+  const monthMode = tiedMonths.length >= 3 ? 'steady' : 'single'
+  const runnerUpMonth = tiedMonths.length === 2 ? tiedMonths.find(m => m !== peak + 1) ?? null : null
+  const wonByWords = Boolean(runnerUpMonth && monthWords[peak] > monthWords[runnerUpMonth - 1])
   const monthSummary = {
     mode: monthMode,
     tiedMonths,
     peakMonth: peak + 1,
     peakCount: months[peak],
+    runnerUpMonth,
+    wonByWords,
     poster: monthMode === 'steady'
       ? ['活跃月份', activeMonths + ' 个月']
-      : monthMode === 'dual'
-        ? ['高产月份', `${tiedMonths[0]}·${tiedMonths[1]}月`]
-        : ['高产月份', peak + 1 + ' 月'],
+      : ['高产月份', peak + 1 + ' 月'],
     markdown: monthMode === 'steady'
       ? `- 活跃月份：${activeMonths} 个月（单月最高 ${months[peak]} 篇）`
-      : monthMode === 'dual'
-        ? `- 高产月份：${tiedMonths[0]} 月、${tiedMonths[1]} 月（各 ${months[peak]} 篇）`
+      : runnerUpMonth
+        ? `- 高产月份：${peak + 1} 月（${months[peak]} 篇，与 ${runnerUpMonth} 月并列最多${wonByWords ? '，字数更胜一筹' : ''}）`
         : `- 高产月份：${peak + 1} 月（${months[peak]} 篇）`,
   }
   const postYears = feed.posts.map(p => Number(p.date.slice(0, 4))).filter(y => y >= 1990 && y <= year)

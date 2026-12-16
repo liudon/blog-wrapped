@@ -362,34 +362,32 @@ export function pagesFor(data, options = {}) {
   const firstHalfCount = months.slice(0, 6).reduce((a, b) => a + b, 0)
   if (richBlog && activeMonths > 1) {
     const allSteady = monthMode === 'steady'
-    const dualTie = monthMode === 'dual'
+    const runnerUpMonth = monthSummary?.runnerUpMonth || null
+    const wonByWords = Boolean(monthSummary?.wonByWords)
     chapter('months', colors.orange, 1020, 4100, ({ introMs, lead: L, reveal }) => {
       const leadHtml = allSteady
         ? L('没有突然爆发', '也没有突然消失', '这一年，稳稳更新了')
-        : dualTie
-          ? L('有那么两个月', '你的博客突然忙了起来', '你写得最多的是')
-          : L('有那么一个月', '你的博客突然忙了起来', '你写得最多的是')
+        : L('有那么一个月', '你的博客突然忙了起来', '你写得最多的是')
       const beatFirstHalf = peak >= 6 && firstHalfCount > 0 && months[peak] > firstHalfCount
-      const singleSub = beatFirstHalf
-        ? `一口气写了 ${format(months[peak])} 篇<br>比上半年还多`
-        : monthShare < 100
-          ? `一口气写了 ${format(months[peak])} 篇<br>占全年 ${monthShare}%`
-          : `一口气写了 ${format(months[peak])} 篇`
+      const singleSub = runnerUpMonth
+        ? `一口气写了 ${format(months[peak])} 篇<br>与 ${runnerUpMonth} 月并列最多${wonByWords ? '，字数更胜一筹' : ''}`
+        : beatFirstHalf
+          ? `一口气写了 ${format(months[peak])} 篇<br>比上半年还多`
+          : monthShare < 100
+            ? `一口气写了 ${format(months[peak])} 篇<br>占全年 ${monthShare}%`
+            : `一口气写了 ${format(months[peak])} 篇`
       const answerHtml = allSteady
         ? `${reveal(360, `<b>${activeMonths}</b>个月${icon('rays')}`, 'h3', 'month steady')}
            ${reveal(780, tiedMonths.length === activeMonths
              ? `每个活跃月，都写了 ${format(months[peak])} 篇`
              : `有 ${tiedMonths.length} 个月并列最高<br>各 ${format(months[peak])} 篇`, 'p')}`
-        : dualTie
-          ? `${reveal(360, `<b>${tiedMonths[0]}·${tiedMonths[1]}</b>月${icon('rays')}`, 'h3', 'month dual')}
-             ${reveal(780, `这两个月，各写了 ${format(months[peak])} 篇`, 'p')}`
-          : `${reveal(360, `<b>${peak + 1}</b>月${icon('rays')}`, 'h3', 'month')}
-             ${reveal(780, singleSub, 'p')}`
+        : `${reveal(360, `<b>${peak + 1}</b>月${icon('rays')}`, 'h3', 'month')}
+           ${reveal(780, singleSub, 'p')}`
       return `
         ${label(allSteady ? 'RHYTHM / 更新节奏' : 'BEST MONTH / 高产月份')}
         ${leadHtml}
         <div class="answer">${answerHtml}</div>
-        ${monthChart(months, peak, introMs, allSteady || dualTie)}`
+        ${monthChart(months, peak, introMs, allSteady)}`
     })
   }
 

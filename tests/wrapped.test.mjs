@@ -19,6 +19,10 @@ import {
 } from '../functions/_lib/blog-analyzer-core.js';
 import { signBatchToken, signPendingBatches, verifyBatchToken } from '../functions/_lib/batch-token.js';
 import { onRequestPost as articlesHandler } from '../functions/api/articles.js';
+import { onRequestGet as configHandler } from '../functions/api/config.js';
+import { onRequestGet as reportHandler } from '../functions/api/report.js';
+import { parseExampleBlogs } from '../functions/_lib/site-config.js';
+import { readPersistentReport, REPORT_FRESH_TTL_MS, writePersistentReport } from '../functions/_lib/report-cache.js';
 import {
   ANALYZER_VERSION,
   classifyCohortRow,
@@ -1414,10 +1418,36 @@ test('month-tie summary is consistent across story, poster, and markdown, and bu
   assert.deepEqual(posterFacts(steadyData).marks[0], ['活跃月份', '6 个月']);
   assert.match(markdownReport(steadyData), /活跃月份：6 个月/);
 
-  // Dual-tie months (March & August, 3 posts each)
+  // Dual-tie months (March 3 posts / 3000w vs August 3 posts / 5400w -> August wins by words)
   const dualData = summarize({
     title: '双峰',
     site: 'https://dual.example/',
+    posts: [
+      { date: '2026-03-01', title: 'A1', words: 1000, href: '', tags: ['技术'] },
+      { date: '2026-03-10', title: 'A2', words: 1000, href: '', tags: ['技术'] },
+      { date: '2026-03-20', title: 'A3', words: 1000, href: '', tags: ['技术'] },
+      { date: '2026-08-01', title: 'B1', words: 1800, href: '', tags: ['技术'] },
+      { date: '2026-08-10', title: 'B2', words: 1800, href: '', tags: ['技术'] },
+      { date: '2026-08-20', title: 'B3', words: 1800, href: '', tags: ['技术'] },
+    ],
+  }, 2026);
+  assert.equal(dualData.monthSummary.mode, 'single');
+  assert.equal(dualData.monthSummary.peakMonth, 8);
+  assert.equal(dualData.monthSummary.runnerUpMonth, 3);
+  assert.equal(dualData.monthSummary.wonByWords, true);
+  assert.deepEqual(posterFacts(dualData).marks[0], ['高产月份', '8 月']);
+  assert.match(markdownReport(dualData), /高产月份：8 月（3 篇，与 3 月并列最多，字数更胜一筹）/);
+  // When peak month <= 8 posts, month chart renders 1 block per post (3 posts -> 3 blocks, not stretched to 8)
+  const dualMonthsBody = pagesFor(dualData).find(p => p.name === 'months').body;
+  assert.match(dualMonthsBody, /与 3 月并列最多，字数更胜一筹/);
+  assert.doesNotMatch(dualMonthsBody, /3·8/);
+  const marchCol = dualMonthsBody.match(/aria-label="3 月 · 3 篇"[\s\S]*?<\/div>/)?.[0] || '';
+  assert.equal((marchCol.match(/<i\b/g) || []).length, 3);
+
+  // Dual-tie with equal words breaks cleanly to the more recent month without "字数更胜一筹"
+  const equalWordsTie = summarize({
+    title: '平手',
+    site: 'https://tie.example/',
     posts: [
       { date: '2026-03-01', title: 'A1', words: 1000, href: '', tags: ['技术'] },
       { date: '2026-03-10', title: 'A2', words: 1000, href: '', tags: ['技术'] },
@@ -1427,13 +1457,13 @@ test('month-tie summary is consistent across story, poster, and markdown, and bu
       { date: '2026-08-20', title: 'B3', words: 1000, href: '', tags: ['技术'] },
     ],
   }, 2026);
-  assert.equal(dualData.monthSummary.mode, 'dual');
-  assert.deepEqual(posterFacts(dualData).marks[0], ['高产月份', '3·8月']);
-  assert.match(markdownReport(dualData), /高产月份：3 月、8 月/);
-  // When peak month <= 8 posts, month chart renders 1 block per post (3 posts -> 3 blocks, not stretched to 8)
-  const dualMonthsBody = pagesFor(dualData).find(p => p.name === 'months').body;
-  const marchCol = dualMonthsBody.match(/aria-label="3 月 · 3 篇"[\s\S]*?<\/div>/)?.[0] || '';
-  assert.equal((marchCol.match(/<i\b/g) || []).length, 3);
+  assert.equal(equalWordsTie.monthSummary.peakMonth, 8);
+  assert.equal(equalWordsTie.monthSummary.runnerUpMonth, 3);
+  assert.equal(equalWordsTie.monthSummary.wonByWords, false);
+  assert.deepEqual(posterFacts(equalWordsTie).marks[0], ['高产月份', '8 月']);
+  const tieBody = pagesFor(equalWordsTie).find(p => p.name === 'months').body;
+  assert.match(tieBody, /与 3 月并列最多/);
+  assert.doesNotMatch(tieBody, /字数更胜一筹/);
 
   // 7 posts burst in 1 single week -> should NOT claim "几乎每天都在更新"
   const burstData = summarize({
@@ -1749,13 +1779,28 @@ test('public/ contains complete Blog Wrapped frontend assets, Cloudflare routes,
       stdio: 'pipe',
     });
   }
-  for (const fnFile of ['worker.js', 'functions/_lib/blog-analyzer-core.js', 'functions/_lib/batch-token.js', 'functions/api/report.js', 'functions/api/articles.js']) {
+  for (const fnFile of [
+    'worker.js',
+    'functions/_lib/blog-analyzer-core.js',
+    'functions/_lib/batch-token.js',
+    'functions/_lib/report-cache.js',
+    'functions/_lib/site-config.js',
+    'functions/api/report.js',
+    'functions/api/articles.js',
+    'functions/api/config.js',
+    'scripts/dev-server.mjs',
+    'scripts/cf-deploy.mjs',
+  ]) {
     execFileSync(process.execPath, ['--check', path.join(ROOT, fnFile)], {
       stdio: 'pipe',
     });
   }
+  const indexHtml = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
+  assert.match(indexHtml, /id="examples-section"/);
+  assert.match(indexHtml, /id="examples"/);
   const wrangler = JSON.parse(fs.readFileSync(path.join(ROOT, 'wrangler.jsonc'), 'utf8'));
   assert.equal(wrangler.main, 'worker.js');
+  assert.equal(wrangler.keep_vars, true);
   assert.equal(wrangler.assets.directory, './public');
   assert.deepEqual(wrangler.assets.run_worker_first, ['/api/*']);
 });
@@ -1778,4 +1823,147 @@ test('worker.js entrypoint routes /api/report, /api/articles, and static assets 
     { waitUntil() {} },
   );
   assert.equal(rAsset.status, 200);
+
+  // /api/config routing + EXAMPLE_BLOGS runtime parsing
+  const rCfgEmpty = await worker.fetch(new Request('https://wrapped.example/api/config'), {}, { waitUntil() {} });
+  assert.equal(rCfgEmpty.status, 200);
+  assert.deepEqual(await rCfgEmpty.json(), { examples: [] });
+
+  const rCfgMethod = await worker.fetch(new Request('https://wrapped.example/api/config', { method: 'POST' }), {}, { waitUntil() {} });
+  assert.equal(rCfgMethod.status, 405);
+
+  const rCfgFilled = await worker.fetch(
+    new Request('https://wrapped.example/api/config'),
+    { EXAMPLE_BLOGS: '流动|liudon.com， yufm.com\nhttps://LIUDON.COM/\nhttp://127.0.0.1:8080, javascript:alert(1), 博客|https://sub.example.org/blog/' },
+    { waitUntil() {} },
+  );
+  assert.equal(rCfgFilled.status, 200);
+  assert.equal(rCfgFilled.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await rCfgFilled.json(), {
+    examples: [
+      { blog: 'liudon.com', host: 'liudon.com', label: '流动' },
+      { blog: 'yufm.com', host: 'yufm.com', label: '' },
+      { blog: 'https://sub.example.org/blog/', host: 'sub.example.org', label: '博客' },
+    ],
+  });
+
+  // Direct Pages Function handler + max 12 cap
+  const many = Array.from({ length: 16 }, (_, i) => `blog${i}.example.org`).join(',');
+  assert.equal(parseExampleBlogs(many).length, 12);
+  const directRes = await configHandler({ env: { EXAMPLE_BLOGS: 'liudon.com, yufm.com' } });
+  assert.equal(directRes.status, 200);
+  assert.deepEqual(await directRes.json(), {
+    examples: [
+      { blog: 'liudon.com', host: 'liudon.com', label: '' },
+      { blog: 'yufm.com', host: 'yufm.com', label: '' },
+    ],
+  });
+
+  // Persistent 24h KV cache: /api/config embeds warm feeds directly & /api/report serves L2 KV hit
+  const kvMap = new Map();
+  const mockKv = {
+    async get(k) { return kvMap.get(k) ?? null; },
+    async put(k, v) { kvMap.set(k, v); },
+  };
+  const fakeReport = {
+    wrappedFeed: {
+      title: '流动',
+      site: 'https://liudon.com/',
+      posts: [{ date: '2026-04-07', title: '测试', words: 1200, summary: false, href: '', tags: [] }],
+    },
+  };
+  const canonical = canonicalBlogCacheKey('https://liudon.com/');
+  await writePersistentReport(mockKv, canonical, 2026, fakeReport, Date.now());
+  const freshHit = await readPersistentReport(mockKv, canonical, 2026, Date.now());
+  assert.equal(freshHit.stale, false);
+  const staleHit = await readPersistentReport(mockKv, canonical, 2026, Date.now() + REPORT_FRESH_TTL_MS + 1000);
+  assert.equal(staleHit.stale, true);
+
+  const cfgFromKv = await configHandler({
+    request: new Request('https://wrapped.example/api/config'),
+    env: {
+      EXAMPLE_BLOGS: '流动|liudon.com, 慢墨|yufm.com',
+      SITE_DOMAIN: 'blog-wrapped.liudon.xyz',
+      WRAPPED_CACHE: mockKv,
+    },
+  });
+  assert.equal(cfgFromKv.status, 200);
+  const cfgPayload = await cfgFromKv.json();
+  assert.equal(cfgPayload.examples.length, 2);
+  assert.equal(cfgPayload.examples[0].feed?.title, '流动');
+  assert.equal(cfgPayload.examples[0].feed?.serviceDomain, 'blog-wrapped.liudon.xyz');
+  assert.equal(cfgPayload.examples[1].feed, undefined);
+
+  const cfgWarmOnly = await configHandler({
+    request: new Request('https://wrapped.example/api/config'),
+    env: {
+      EXAMPLE_BLOGS: '流动|liudon.com',
+      SITE_DOMAIN: 'blog-wrapped.liudon.xyz',
+      WRAPPED_CACHE: mockKv,
+    },
+  });
+  assert.equal(cfgWarmOnly.status, 200);
+  assert.match(cfgWarmOnly.headers.get('cache-control') || '', /max-age=60/);
+
+  const reportFromKv = await reportHandler({
+    request: new Request('https://wrapped.example/api/report?url=liudon.com&year=2026'),
+    env: { SITE_DOMAIN: 'blog-wrapped.liudon.xyz', WRAPPED_CACHE: mockKv },
+  });
+  assert.equal(reportFromKv.status, 200);
+  const kvReportBody = await reportFromKv.json();
+  assert.equal(kvReportBody.cached, true);
+  assert.equal(kvReportBody.report.wrappedFeed.title, '流动');
+  assert.equal(kvReportBody.report.wrappedFeed.serviceDomain, 'blog-wrapped.liudon.xyz');
+
+  // Expired (>24h) KV entry is NOT served by /api/report (triggers fresh crawl), while /api/config still embeds stale snapshot
+  await writePersistentReport(mockKv, canonical, 2026, fakeReport, Date.now() - REPORT_FRESH_TTL_MS - 60_000);
+  const staleCfg = await configHandler({
+    request: new Request('https://wrapped.example/api/config'),
+    env: { EXAMPLE_BLOGS: '流动|liudon.com', WRAPPED_CACHE: mockKv },
+  });
+  assert.equal((await staleCfg.json()).examples[0].feed?.title, '流动');
+});
+
+test('favicon fetch forwards page origin Referer for CDN hotlink protection without https->http downgrade', async () => {
+  const seenReferer = new Map();
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const mockFetch = async (url, init = {}) => {
+    const u = String(url);
+    const ref = init?.headers?.Referer || init?.headers?.referer || '';
+    if (u === 'https://refblog.example/') {
+      return new Response(
+        '<!doctype html><html><head><title>RefBlog</title>' +
+          '<link rel="alternate" type="application/rss+xml" href="/feed.xml">' +
+          '<link rel="icon" href="https://img.refblog.example/avatar.png" sizes="192x192">' +
+          '<link rel="shortcut icon" href="http://insecure.example/icon.png">' +
+          '</head><body></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+      );
+    }
+    if (u === 'https://refblog.example/feed.xml') {
+      return new Response(
+        '<?xml version="1.0"?><rss version="2.0"><channel><title>RefBlog</title>' +
+          '<item><title>2026 篇</title><link>https://refblog.example/p1</link>' +
+          '<pubDate>Mon, 01 Jun 2026 10:00:00 +0800</pubDate>' +
+          `<description>${'这是一篇完整测试正文内容。'.repeat(40)}</description></item></channel></rss>`,
+        { status: 200, headers: { 'Content-Type': 'application/rss+xml; charset=utf-8' } },
+      );
+    }
+    if (u === 'https://img.refblog.example/avatar.png') {
+      seenReferer.set(u, ref);
+      if (ref !== 'https://refblog.example/') {
+        return new Response('hotlink blocked', { status: 567, headers: { 'Content-Type': 'text/html' } });
+      }
+      return new Response(pngBytes, { status: 200, headers: { 'Content-Type': 'image/png' } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const report = await analyzeBlogCore('https://refblog.example/', {
+    year: 2026,
+    fetchImpl: mockFetch,
+    assertHostname: async () => {},
+  });
+  assert.equal(seenReferer.get('https://img.refblog.example/avatar.png'), 'https://refblog.example/');
+  assert.match(report.wrappedFeed.avatar, /^data:image\/png;base64,/);
 });
