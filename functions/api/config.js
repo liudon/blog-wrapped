@@ -3,20 +3,22 @@
  *   GET /api/config
  *
  * Exposes public runtime UI configuration (`EXAMPLE_BLOGS` pinned first + opted-in recent
- * blogs from `env.WRAPPED_CACHE` KV filling up to 6 cards), merges any cached follow-up
- * batches server-side, and embeds complete feeds so homepage share cards render immediately
- * in 1 round-trip. Stale entries (>= 24h) return immediately while refreshing quietly via waitUntil.
+ * blogs from `env.WRAPPED_CACHE` KV filling up to 6 cards), caches the composed response
+ * in Cloudflare Edge Cache (`caches.default`, 60s) for ~5ms TTFB, merges cached follow-up
+ * batches server-side, and strips non-2026 posts to keep payload compact.
  */
 
 import { analyzeBlogCore, canonicalBlogCacheKey, DEFAULT_ANALYZE_LIMITS, normalizeBlogUrl } from '../_lib/blog-analyzer-core.js';
 import { hasValidSigningSecret, signPendingBatches } from '../_lib/batch-token.js';
 import {
+  CONFIG_EDGE_CACHE_PATH,
   hasPhase1BlockedArticles,
   hydrateFeedFromPersistentBatches,
   MAX_SHOWCASE_CARDS,
   normalizeSiteDomain,
   readPersistentReport,
   readRecentBlogs,
+  slimFeedForYear,
   writePersistentReport,
 } from '../_lib/report-cache.js';
 import { buildPublicConfig, isBlockedBlog, parseBlockedBlogs } from '../_lib/site-config.js';
@@ -24,24 +26,37 @@ import { buildPublicConfig, isBlockedBlog, parseBlockedBlogs } from '../_lib/sit
 const REPORT_YEAR = 2026;
 
 async function prepareEmbeddedFeed(rawFeed, { siteDomain, signingSecret, kvStore }) {
-  if (!rawFeed) return null;
+  if (!rawFeed) return { feed: null, mergedNow: false };
+  const hadPending = Boolean(rawFeed.pending);
   const hydrated = await hydrateFeedFromPersistentBatches(rawFeed, kvStore);
-  const withDomain = siteDomain ? { ...hydrated, serviceDomain: siteDomain } : hydrated;
-  if (!withDomain.pending) return withDomain;
-  if (!hasValidSigningSecret(signingSecret)) return null;
+  const mergedNow = hadPending && !hydrated.pending;
+  const slimmed = slimFeedForYear(hydrated, REPORT_YEAR);
+  const withDomain = siteDomain ? { ...slimmed, serviceDomain: siteDomain } : slimmed;
+  if (!withDomain.pending) return { feed: withDomain, mergedNow, fullMerged: hydrated };
+  if (!hasValidSigningSecret(signingSecret)) return { feed: null, mergedNow: false };
   const signedPending = await signPendingBatches(withDomain.pending, { secret: signingSecret });
-  return { ...withDomain, pending: signedPending };
+  return { feed: { ...withDomain, pending: signedPending }, mergedNow: false };
 }
 
 export async function onRequestGet(context) {
   const { request, env, waitUntil } = context || {};
+  const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+  const origin = request?.url ? new URL(request.url).origin : 'https://localhost';
+  const configCacheKey = new Request(new URL(CONFIG_EDGE_CACHE_PATH, origin).href, { method: 'GET' });
+
+  // Fast L1 Edge Cache hit (~2-5ms TTFB without sequential KV round-trips)
+  if (edgeCache) {
+    try {
+      const edgeHit = await edgeCache.match(configCacheKey);
+      if (edgeHit) return edgeHit;
+    } catch {}
+  }
+
   const base = buildPublicConfig(env);
   const blocked = parseBlockedBlogs(env?.BLOCKED_BLOGS);
   const siteDomain = normalizeSiteDomain(env?.SITE_DOMAIN || '');
   const signingSecret = env?.BATCH_SIGNING_SECRET;
   const kvStore = env?.WRAPPED_CACHE || null;
-  const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
-  const origin = request?.url ? new URL(request.url).origin : 'https://localhost';
 
   let scheduledRefresh = false;
   let allEmbedded = base.examples.length > 0;
@@ -67,7 +82,21 @@ export async function onRequestGet(context) {
       if (kvStore) {
         const hit = await readPersistentReport(kvStore, canonicalKey, REPORT_YEAR);
         if (hit?.report?.wrappedFeed) {
-          cachedFeed = await prepareEmbeddedFeed(hit.report.wrappedFeed, { siteDomain, signingSecret, kvStore });
+          const prepared = await prepareEmbeddedFeed(hit.report.wrappedFeed, { siteDomain, signingSecret, kvStore });
+          cachedFeed = prepared.feed;
+          // Persist newly merged multi-batch feed back into KV (preserving original savedAt TTL)
+          // so subsequent KV reads finish in 1 single read without re-merging batches
+          if (prepared.mergedNow && prepared.fullMerged) {
+            const writeMerged = writePersistentReport(
+              kvStore,
+              canonicalKey,
+              REPORT_YEAR,
+              { ...hit.report, wrappedFeed: prepared.fullMerged },
+              hit.savedAt || Date.now(),
+            );
+            if (waitUntil) waitUntil(writeMerged);
+            else await writeMerged;
+          }
           if (hit.stale && !scheduledRefresh && waitUntil) {
             scheduledRefresh = true;
             waitUntil(
@@ -91,7 +120,8 @@ export async function onRequestGet(context) {
           if (matched) {
             const data = await matched.json();
             if (data?.report?.wrappedFeed) {
-              cachedFeed = await prepareEmbeddedFeed(data.report.wrappedFeed, { siteDomain, signingSecret, kvStore });
+              const prepared = await prepareEmbeddedFeed(data.report.wrappedFeed, { siteDomain, signingSecret, kvStore });
+              cachedFeed = prepared.feed;
             }
           }
         } catch {}
@@ -118,8 +148,20 @@ export async function onRequestGet(context) {
         const canonicalKey = canonicalBlogCacheKey(normalizedUrl);
         const hit = await readPersistentReport(kvStore, canonicalKey, REPORT_YEAR);
         if (!hit?.report?.wrappedFeed) continue;
-        const feed = await prepareEmbeddedFeed(hit.report.wrappedFeed, { siteDomain, signingSecret, kvStore });
+        const prepared = await prepareEmbeddedFeed(hit.report.wrappedFeed, { siteDomain, signingSecret, kvStore });
+        const feed = prepared.feed;
         if (!feed) continue;
+        if (prepared.mergedNow && prepared.fullMerged) {
+          const writeMerged = writePersistentReport(
+            kvStore,
+            canonicalKey,
+            REPORT_YEAR,
+            { ...hit.report, wrappedFeed: prepared.fullMerged },
+            hit.savedAt || Date.now(),
+          );
+          if (waitUntil) waitUntil(writeMerged);
+          else await writeMerged;
+        }
         if (hit.stale && !scheduledRefresh && waitUntil) {
           scheduledRefresh = true;
           waitUntil(
@@ -146,15 +188,22 @@ export async function onRequestGet(context) {
 
   const examples = [...pinnedExamples, ...recentExamples];
   if (examples.length === 0) allEmbedded = true;
+  const cacheable = examples.length === 0 || (allEmbedded && !hasSignedPending);
 
-  return new Response(JSON.stringify({ examples }), {
+  const response = new Response(JSON.stringify({ examples }), {
     status: 200,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      // Cache at browser/edge for 60s when all example snapshots are complete and contain no short-lived batch tokens
-      'Cache-Control':
-        examples.length === 0 || (allEmbedded && !hasSignedPending) ? 'public, max-age=60, s-maxage=60' : 'no-store',
+      'Cache-Control': cacheable ? 'public, max-age=60, s-maxage=60' : 'no-store',
       'X-Content-Type-Options': 'nosniff',
     },
   });
+
+  if (cacheable && edgeCache) {
+    const putTask = edgeCache.put(configCacheKey, response.clone()).catch(() => {});
+    if (waitUntil) waitUntil(putTask);
+    else await putTask;
+  }
+
+  return response;
 }

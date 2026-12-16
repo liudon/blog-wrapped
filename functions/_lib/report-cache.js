@@ -15,6 +15,32 @@ export const REPORT_STALE_TTL_SECONDS = 7 * 24 * 60 * 60; // Keep 7 days for sta
 export const RECENT_TTL_MS = 7 * 24 * 60 * 60 * 1000; // Rolling 7-day retention for opted-in recent showcase
 export const MAX_SHOWCASE_CARDS = 6;
 export const MAX_RECENT_STORED = 12;
+export const CONFIG_EDGE_CACHE_PATH = '/_cache/config/v1';
+
+/**
+ * Strip non-target-year posts from a wrappedFeed before embedding into `/api/config`
+ * while preserving `earliestYear` so blog-age Easter eggs stay 100% identical.
+ */
+export function slimFeedForYear(feed, year = 2026) {
+  if (!feed || !Array.isArray(feed.posts)) return feed;
+  const prefix = `${year}-`;
+  let earliest = Number.isInteger(feed.earliestYear) ? feed.earliestYear : null;
+  const targetPosts = [];
+  for (const p of feed.posts) {
+    const y = Number(String(p?.date || '').slice(0, 4));
+    if (Number.isInteger(y) && y >= 1990 && y <= year) {
+      if (earliest == null || y < earliest) earliest = y;
+    }
+    if (String(p?.date || '').startsWith(prefix)) {
+      targetPosts.push(p);
+    }
+  }
+  return {
+    ...feed,
+    ...(earliest != null ? { earliestYear: earliest } : {}),
+    posts: targetPosts,
+  };
+}
 
 export function normalizeSiteDomain(raw) {
   return String(raw || '')

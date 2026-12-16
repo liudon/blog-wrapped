@@ -26,7 +26,7 @@ button:focus-visible,a:focus-visible{outline:3px solid #5871dc;outline-offset:5p
 .brand{gap:12px;font:850 clamp(17px,1.6vw,23px)/1 var(--display);letter-spacing:-.045em;word-spacing:.05em;white-space:nowrap}
 .brand img{width:2em;height:2em;transition:transform .3s}
 .brand:hover img{transform:rotate(15deg)}
-.hero{flex:1;display:flex;flex-direction:column;justify-content:center;padding:clamp(32px,4.5vh,64px) 0 clamp(44px,6vh,76px);text-align:center}
+.hero{flex:1;display:flex;flex-direction:column;padding:clamp(48px,8.5vh,104px) 0 clamp(36px,5vh,58px);text-align:center}
 .intro{isolation:isolate;animation:rise .65s ease-out both}
 .headline{position:relative}
 h1{font:900 min(7.45vw,100px)/1.12 var(--body);letter-spacing:-.065em;white-space:nowrap}
@@ -59,7 +59,9 @@ h1 span:before{border-radius:.018em;content:"";position:absolute;inset:54% -.09e
 #generate[aria-busy=true] #submit svg{border:2px solid;border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite;width:18px;height:18px}
 #generate[aria-busy=true] use{display:none}
 /* Share-poster showcase gallery configured via EXAMPLE_BLOGS */
-.examples{padding:8px 0 64px}
+#landing:has(#examples-section:not([hidden])) .hero{flex:0 0 auto}
+.examples{flex:1;padding:4px 0 64px;animation:fade-in .28s ease-out both}
+@keyframes fade-in{from{opacity:0}}
 .example-heading{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-bottom:28px}
 .example-eyebrow{font-size:12px;font-weight:750;letter-spacing:.1em;color:#6e6d65;text-transform:uppercase}
 .example-heading h2{display:flex;align-items:center;gap:10px;font-size:clamp(24px,2.4vw,32px);letter-spacing:-.04em;line-height:1.25;font-weight:900}
@@ -120,7 +122,7 @@ dialog p{font-size:15px;color:#50504b;line-height:1.72}
 @keyframes swipe{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media(min-width:1121px) and (max-height:800px){
-  .hero{padding-block:24px 36px}
+  .hero{padding-block:36px 34px}
   .foot{padding-block:17px}
 }
 @media(max-width:1120px){

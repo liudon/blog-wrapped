@@ -28,6 +28,7 @@ import {
   readPersistentReport,
   REFRESH_COOLDOWN_MS,
   REPORT_FRESH_TTL_MS,
+  slimFeedForYear,
   writePersistentBatch,
   writePersistentReport,
 } from '../functions/_lib/report-cache.js';
@@ -2095,6 +2096,20 @@ test('server-side KV batch merge completes pending cards in /api/config and opt-
     env,
   });
   assert.deepEqual((await afterRmCfg.json()).examples.map((e) => e.blog), ['yufm.example']);
+
+  // slimFeedForYear strips non-2026 posts while preserving earliestYear for blog-age Easter egg
+  const multiYear = {
+    title: '老博客',
+    site: 'https://old.example/',
+    posts: [
+      { date: '2014-05-01', title: 'Old', words: 500, summary: false, href: '', tags: [] },
+      { date: '2026-06-01', title: 'New', words: 1200, summary: false, href: '', tags: ['生活'] },
+    ],
+  };
+  const slimmed = slimFeedForYear(multiYear, 2026);
+  assert.equal(slimmed.posts.length, 1);
+  assert.equal(slimmed.earliestYear, 2014);
+  assert.equal(summarize(slimmed, 2026).earliestYear, 2014);
 });
 
 test('favicon fetch forwards page origin Referer for CDN hotlink protection without https->http downgrade', async () => {

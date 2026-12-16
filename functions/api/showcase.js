@@ -10,7 +10,12 @@
 
 import { canonicalBlogCacheKey, normalizeBlogUrl } from '../_lib/blog-analyzer-core.js';
 import { hasValidSigningSecret, verifyShowcaseToken } from '../_lib/batch-token.js';
-import { addRecentBlog, readPersistentReport, removeRecentBlog } from '../_lib/report-cache.js';
+import {
+  addRecentBlog,
+  CONFIG_EDGE_CACHE_PATH,
+  readPersistentReport,
+  removeRecentBlog,
+} from '../_lib/report-cache.js';
 import { isBlockedBlog, parseBlockedBlogs, parseExampleBlogs, toShareBlogParam } from '../_lib/site-config.js';
 
 const MAX_BODY_BYTES = 4096;
@@ -72,9 +77,16 @@ export async function onRequestPost(context) {
 
   const blogSlug = toShareBlogParam(normalizedUrl);
   const host = new URL(normalizedUrl).host.toLowerCase();
+  const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+  const bustConfigCache = async () => {
+    if (!edgeCache || !request?.url) return;
+    const origin = new URL(request.url).origin;
+    await edgeCache.delete(new Request(new URL(CONFIG_EDGE_CACHE_PATH, origin).href, { method: 'GET' })).catch(() => {});
+  };
 
   if (action === 'remove') {
     await removeRecentBlog(kvStore, year, blogSlug);
+    await bustConfigCache();
     return jsonResponse(200, { ok: true, showcased: false });
   }
 
@@ -95,5 +107,6 @@ export async function onRequestPost(context) {
   }
 
   await addRecentBlog(kvStore, year, { blog: blogSlug, host });
+  await bustConfigCache();
   return jsonResponse(200, { ok: true, showcased: true });
 }

@@ -24,6 +24,7 @@ import {
   readRecentBlogs,
   removeRecentBlog,
   REPORT_FRESH_TTL_MS,
+  slimFeedForYear,
   writePersistentBatch,
   writePersistentReport,
 } from '../functions/_lib/report-cache.js';
@@ -520,7 +521,8 @@ const server = http.createServer((req, res) => {
         if (hit?.report?.wrappedFeed) {
           if (hit.stale) scheduleBackgroundRefresh(normalizedUrl, canonicalKey, 2026);
           const mergedFeed = await hydrateFeedFromPersistentBatches(hit.report.wrappedFeed, diskReportStore);
-          const signedReport = await attachSignedPending({ ...hit.report, wrappedFeed: mergedFeed });
+          const slimmed = slimFeedForYear(mergedFeed, 2026);
+          const signedReport = await attachSignedPending({ ...hit.report, wrappedFeed: slimmed });
           return { ...item, ...extra, feed: signedReport.wrappedFeed };
         }
       } catch {}
