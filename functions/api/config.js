@@ -25,6 +25,19 @@ import { buildPublicConfig, isBlockedBlog, parseBlockedBlogs } from '../_lib/sit
 
 const REPORT_YEAR = 2026;
 
+function toClientConfigResponse(body, cacheable) {
+  return new Response(body, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      // Use `no-cache` for browsers so Cloudflare's default 4h Browser Cache TTL never
+      // overrides a short max-age; L1 Edge Cache (`caches.default`, 60s) still accelerates TTFB.
+      'Cache-Control': cacheable ? 'no-cache' : 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
 async function prepareEmbeddedFeed(rawFeed, { siteDomain, signingSecret, kvStore }) {
   if (!rawFeed) return { feed: null, mergedNow: false };
   const hadPending = Boolean(rawFeed.pending);
@@ -48,7 +61,7 @@ export async function onRequestGet(context) {
   if (edgeCache) {
     try {
       const edgeHit = await edgeCache.match(configCacheKey);
-      if (edgeHit) return edgeHit;
+      if (edgeHit) return toClientConfigResponse(edgeHit.body, true);
     } catch {}
   }
 
@@ -190,20 +203,20 @@ export async function onRequestGet(context) {
   if (examples.length === 0) allEmbedded = true;
   const cacheable = examples.length === 0 || (allEmbedded && !hasSignedPending);
 
-  const response = new Response(JSON.stringify({ examples }), {
-    status: 200,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': cacheable ? 'public, max-age=60, s-maxage=60' : 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-    },
-  });
-
+  const jsonBody = JSON.stringify({ examples });
   if (cacheable && edgeCache) {
-    const putTask = edgeCache.put(configCacheKey, response.clone()).catch(() => {});
+    const edgeResponse = new Response(jsonBody, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'public, s-maxage=60',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+    const putTask = edgeCache.put(configCacheKey, edgeResponse).catch(() => {});
     if (waitUntil) waitUntil(putTask);
     else await putTask;
   }
 
-  return response;
+  return toClientConfigResponse(jsonBody, cacheable);
 }

@@ -1926,7 +1926,7 @@ test('worker.js entrypoint routes /api/report, /api/articles, and static assets 
     },
   });
   assert.equal(cfgWarmOnly.status, 200);
-  assert.match(cfgWarmOnly.headers.get('cache-control') || '', /max-age=60/);
+  assert.equal(cfgWarmOnly.headers.get('cache-control'), 'no-cache');
 
   const reportFromKv = await reportHandler({
     request: new Request('https://wrapped.example/api/report?url=liudon.com&year=2026'),
@@ -2063,7 +2063,7 @@ test('server-side KV batch merge completes pending cards in /api/config and opt-
     env,
   });
   assert.equal(cfgRes.status, 200);
-  assert.match(cfgRes.headers.get('cache-control') || '', /max-age=60/);
+  assert.equal(cfgRes.headers.get('cache-control'), 'no-cache');
   const cfgData = await cfgRes.json();
   assert.equal(cfgData.examples.length, 2);
   assert.equal(cfgData.examples[0].blog, 'yufm.example');
