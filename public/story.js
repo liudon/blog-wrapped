@@ -535,10 +535,43 @@ function expand(tile, parent, color) {
   return animation.finished.catch(() => {})
 }
 
+const LANDING_THEME_COLOR = '#f8f6f0'
+let activeChromeColor = null
+
+function applyStageChrome(color) {
+  activeChromeColor = color || null
+  if (typeof document === 'undefined') return
+  const storyEl = document.getElementById('story')
+  let meta = document.querySelector('meta[name="theme-color"]')
+  if (!meta) {
+    meta = document.createElement('meta')
+    meta.name = 'theme-color'
+    document.head?.append(meta)
+  }
+  if (!activeChromeColor) {
+    storyEl?.style.removeProperty('--stage-bg')
+    document.documentElement.style.backgroundColor = ''
+    document.body.style.backgroundColor = ''
+    if (meta.getAttribute('content') !== LANDING_THEME_COLOR) {
+      meta.setAttribute('content', LANDING_THEME_COLOR)
+    }
+    return
+  }
+  storyEl?.style.setProperty('--stage-bg', activeChromeColor)
+  const mobile = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 680px)')?.matches
+  const chromeColor = mobile ? activeChromeColor : '#101012'
+  document.documentElement.style.backgroundColor = chromeColor
+  document.body.style.backgroundColor = chromeColor
+  if (meta.getAttribute('content') !== chromeColor) {
+    meta.setAttribute('content', chromeColor)
+  }
+}
+
 // The percentage is an animation of generation progress, not bytes downloaded.
 export function prologue(year, cancel, signal, demo = false) {
   const el = document.getElementById('loading')
   el.hidden = false
+  if (document.getElementById('story')?.hidden !== false) applyStageChrome(colors.black)
   el.innerHTML = `<div class="player loader" tabindex="-1">
     <div class="player-nav"><strong>${brand}</strong><button class="leave" aria-label="取消生成">${icon('close')}</button></div>
     <div class="load-title"><small>${year} / BLOG WRAPPED</small><b>0%</b></div>
@@ -590,6 +623,7 @@ export function prologue(year, cancel, signal, demo = false) {
     clearTimeout(holdTimer)
     el.hidden = true
     el.replaceChildren()
+    if (document.getElementById('story')?.hidden !== false) applyStageChrome(null)
     resolve()
   }
   signal?.addEventListener('abort', dispose, { once: true })
@@ -1134,6 +1168,11 @@ export function openStory(data, exit, { shareUrl = '', blogSlug = '', fromShareL
   const speaker = find('.music')
   const screen = find('.screen')
   let number, posterCtrl, loader, disposed = false
+  const mobileMedia = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(max-width: 680px)') : null
+  const onViewportChange = () => {
+    if (!disposed && activeChromeColor) applyStageChrome(activeChromeColor)
+  }
+  mobileMedia?.addEventListener?.('change', onViewportChange)
 
   function playback() {
     const activePause = isPaused()
@@ -1193,8 +1232,12 @@ export function openStory(data, exit, { shareUrl = '', blogSlug = '', fromShareL
         previous.remove()
         wash?.remove()
         slide.classList.remove('entering')
+        if (!disposed && index === i) applyStageChrome(page.color)
       })
-    } else previous?.remove()
+    } else {
+      previous?.remove()
+      applyStageChrome(page.color)
+    }
     screen.append(slide)
     player.classList.toggle('light-ink', page.color === colors.blue || page.color === colors.black)
     player.classList.toggle('ending', i === last)
@@ -1396,6 +1439,7 @@ export function openStory(data, exit, { shareUrl = '', blogSlug = '', fromShareL
   return () => {
     disposed = true
     clearHold()
+    mobileMedia?.removeEventListener?.('change', onViewportChange)
     posterCtrl?.cleanup()
     loader?.dispose()
     document.removeEventListener('keydown', key)
@@ -1404,6 +1448,7 @@ export function openStory(data, exit, { shareUrl = '', blogSlug = '', fromShareL
     cancelAnimationFrame(frame)
     story.hidden = true
     story.replaceChildren()
+    if (document.getElementById('loading')?.hidden !== false) applyStageChrome(null)
     document.title = priorTitle
   }
 }

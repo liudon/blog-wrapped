@@ -370,9 +370,10 @@ a.article:hover strong{text-decoration:underline}
 .revealed .week-list .winner .en{opacity:0}
 .revealed .week-list .winner .zh{opacity:1;transform:scale(1)}
 @media(max-width:680px){
-  #story,#loading{gap:0;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+  #story,#loading{gap:0;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);background:var(--stage-bg,#101012)}
+  #loading{--stage-bg:var(--dark)}
   .side{display:none}
-  .player{width:min(100vw,calc((100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * .565));height:100%;max-height:225vw;aspect-ratio:auto;border-radius:0}
+  .player{width:min(100vw,calc((100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * .565));height:100%;max-height:225vw;aspect-ratio:auto;border-radius:0;box-shadow:none}
   .lightbox-nav{width:38px;height:38px}
 }
 @media(max-height:520px) and (orientation:landscape){
