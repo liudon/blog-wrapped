@@ -2516,3 +2516,37 @@ test('multi-feed discovery upgrades from truncated first alternate feed to fulle
   assert.equal(report.wrappedFeed.incomplete, false);
   assert.ok(!fetched.includes('https://multi.example/atom.xml'), 'Should stop once full multi-year feed is found');
 });
+
+test('/api/config strips oversized cached avatars (>96KB) while preserving compact avatars', async () => {
+  const kvMap = new Map();
+  const mockKv = {
+    async get(k) { return kvMap.get(k) ?? null; },
+    async put(k, v) { kvMap.set(k, v); },
+    async list() { return { keys: [], list_complete: true }; },
+  };
+  const makeReport = (slug, avatar) => ({
+    year: 2026,
+    site: { url: `https://${slug}/`, host: slug, title: slug },
+    stats: { postsCount: 8, totalWords: 10000, activeWeeks: 5 },
+    coverage: { subrequestsUsed: 3, subrequestBudget: 45 },
+    wrappedFeed: {
+      title: slug,
+      site: `https://${slug}/`,
+      avatar,
+      posts: [{ date: '2026-06-01', title: 'P1', href: `https://${slug}/1`, words: 1000, summary: false, tags: [] }],
+    },
+  });
+  const smallAvatar = 'data:image/png;base64,' + 'A'.repeat(8000);
+  const giantAvatar = 'data:image/jpeg;base64,' + 'B'.repeat(200_000);
+  await writePersistentReport(mockKv, canonicalBlogCacheKey(normalizeBlogUrl('small.example')), 2026, makeReport('small.example', smallAvatar));
+  await writePersistentReport(mockKv, canonicalBlogCacheKey(normalizeBlogUrl('giant.example')), 2026, makeReport('giant.example', giantAvatar));
+
+  const res = await configHandler({
+    request: new Request('https://wrapped.example/api/config'),
+    env: { EXAMPLE_BLOGS: 'small.example, giant.example', WRAPPED_CACHE: mockKv },
+  });
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.examples[0].feed.avatar, smallAvatar);
+  assert.equal(data.examples[1].feed.avatar, '', 'Oversized >96KB avatar must be stripped from /api/config');
+});

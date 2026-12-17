@@ -109,7 +109,7 @@
         <p class="hero-stat" id="opened-stat" aria-live="polite"></p>
       </section>
     </main>
-    <section class="wrap examples" id="examples-section" hidden aria-labelledby="examples-title">
+    <section class="wrap examples" id="examples-section" aria-labelledby="examples-title">
       <div class="example-heading">
         <div class="example-heading-row">
           <div class="example-heading-copy">
@@ -125,6 +125,78 @@
       </div>
       <div id="examples"></div>
     </section>
+    <script>
+      (function () {
+        if (/[?&](?:blog|url|vs)=/.test(location.search)) return
+        var gallery = document.getElementById('examples')
+        if (!gallery) return
+        var snap = null
+        try {
+          var raw = localStorage.getItem('bw:examples:list:v2:2026')
+          if (raw) snap = JSON.parse(raw)
+        } catch (e) {}
+        var stat = document.getElementById('opened-stat')
+        if (stat && snap && Number.isInteger(snap.openedCount) && snap.openedCount > 0) {
+          var dot = document.createElement('span')
+          dot.className = 'stat-dot'
+          dot.setAttribute('aria-hidden', 'true')
+          var strong = document.createElement('strong')
+          strong.textContent = snap.openedCount.toLocaleString('en-US')
+          stat.replaceChildren(dot, '已有 ', strong, ' 位博主翻开了 2026')
+          stat.classList.add('is-ready')
+        }
+        var shuffleBtn = document.getElementById('examples-shuffle')
+        if (shuffleBtn && snap && Number(snap.totalShowcase) > 9) {
+          shuffleBtn.hidden = false
+        }
+        var items = snap && Array.isArray(snap.items) && snap.items.length ? snap.items.slice(0, 9) : null
+        var count = items ? items.length : 3
+        gallery.dataset.count = String(count)
+        var frag = document.createDocumentFragment()
+        for (var i = 0; i < count; i++) {
+          var it = items ? items[i] : null
+          var a = document.createElement('a')
+          a.className = 'sample is-loading is-boot'
+          a.setAttribute('aria-hidden', 'true')
+          a.tabIndex = -1
+          var frame = document.createElement('div')
+          frame.className = 'sample-frame'
+          var canvas = document.createElement('canvas')
+          canvas.setAttribute('aria-hidden', 'true')
+          var ph = document.createElement('div')
+          ph.className = 'sample-placeholder'
+          ph.setAttribute('aria-hidden', 'true')
+          var head = document.createElement('div')
+          head.className = 'sample-skel-head'
+          var av = document.createElement('span')
+          av.className = 'skel-avatar'
+          var lines = document.createElement('span')
+          lines.className = 'skel-lines'
+          var nm = document.createElement('span')
+          nm.className = 'skel-name'
+          nm.textContent = it ? (it.label || it.host || it.blog || '') : '2026 年度报告'
+          var hs = document.createElement('span')
+          hs.className = 'skel-host'
+          hs.textContent = it ? (it.host || it.blog || '') : 'blog-wrapped'
+          lines.append(nm, hs)
+          head.append(av, lines)
+          var blocks = document.createElement('div')
+          blocks.className = 'sample-skel-blocks'
+          blocks.innerHTML = '<span class="skel-box lime"></span><span class="skel-box pink"></span>'
+          var row = document.createElement('div')
+          row.className = 'sample-skel-row'
+          row.innerHTML = '<span class="skel-mini"></span><span class="skel-mini"></span><span class="skel-mini"></span>'
+          var tip = document.createElement('span')
+          tip.className = 'sample-skel-tip'
+          tip.textContent = '正在读取 2026 年报…'
+          ph.append(head, blocks, row, tip)
+          frame.append(canvas, ph)
+          a.append(frame)
+          frag.append(a)
+        }
+        gallery.append(frag)
+      })()
+    </script>
     <section class="wrap vs-entry" id="vs-entry" aria-labelledby="vs-entry-title">
       <div class="vs-entry-copy">
         <span class="vs-entry-eyebrow" id="vs-entry-title">HEAD TO HEAD · 博客对战</span>

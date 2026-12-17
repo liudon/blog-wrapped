@@ -204,17 +204,59 @@ document.fonts?.ready?.then(() => {
   }
 })
 
-function buildExampleCard(item, index) {
+function wireExampleCardClick(card, blog) {
+  card.onclick = (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+    event.preventDefault()
+    const readyFeed = exampleFeeds.get(blog)
+    if (readyFeed) {
+      show(readyFeed, `${blog}@${REPORT_YEAR}`, { push: true, fromShareLink: true, rawInput: blog })
+      return
+    }
+    submit({ push: true, fromShareLink: true, rawTarget: blog })
+  }
+}
+
+function buildExampleCard(item, index, bootCard = null) {
   const blog = item.blog.trim()
   const host = (typeof item.host === 'string' && item.host.trim()) || blog
   const label = typeof item.label === 'string' ? item.label.trim() : ''
   const style = EXAMPLE_STYLES[index % EXAMPLE_STYLES.length]
+  const href = `${location.pathname}?blog=${encodeURIComponent(blog)}&year=${encodeURIComponent(REPORT_YEAR)}`
+  const ariaLabel = `播放 ${label || host} 的 ${REPORT_YEAR} 年报`
+
+  if (bootCard) {
+    const canvas = bootCard.querySelector('canvas')
+    const skelTip = bootCard.querySelector('.sample-skel-tip')
+    const skelName = bootCard.querySelector('.skel-name')
+    const skelHost = bootCard.querySelector('.skel-host')
+    if (canvas && skelTip) {
+      bootCard.removeAttribute('aria-hidden')
+      bootCard.removeAttribute('tabindex')
+      bootCard.href = href
+      bootCard.setAttribute('aria-label', ariaLabel)
+      bootCard.style.setProperty('--order', index)
+      if (skelName) skelName.textContent = label || host
+      if (skelHost) skelHost.textContent = host
+      wireExampleCardClick(bootCard, blog)
+      return {
+        card: bootCard,
+        canvas,
+        skelTip,
+        blog,
+        host,
+        label,
+        style,
+        embeddedFeed: item.feed && typeof item.feed === 'object' ? item.feed : null,
+      }
+    }
+  }
 
   const card = document.createElement('a')
   card.className = 'sample is-loading'
   card.style.setProperty('--order', index)
-  card.href = `${location.pathname}?blog=${encodeURIComponent(blog)}&year=${encodeURIComponent(REPORT_YEAR)}`
-  card.setAttribute('aria-label', `播放 ${label || host} 的 ${REPORT_YEAR} 年报`)
+  card.href = href
+  card.setAttribute('aria-label', ariaLabel)
 
   const frame = document.createElement('div')
   frame.className = 'sample-frame'
@@ -254,17 +296,7 @@ function buildExampleCard(item, index) {
   placeholder.append(skelHead, skelBlocks, skelRow, skelTip)
   frame.appendChild(placeholder)
   card.appendChild(frame)
-
-  card.onclick = (event) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
-    event.preventDefault()
-    const readyFeed = exampleFeeds.get(blog)
-    if (readyFeed) {
-      show(readyFeed, `${blog}@${REPORT_YEAR}`, { push: true, fromShareLink: true, rawInput: blog })
-      return
-    }
-    submit({ push: true, fromShareLink: true, rawTarget: blog })
-  }
+  wireExampleCardClick(card, blog)
 
   return {
     card,
@@ -356,19 +388,41 @@ function renderExamples(items, { fromLocalSnapshot = false, forceReplace = false
   cardObserver?.disconnect()
   cardObserver = null
   pendingLazySlots.clear()
-  gallery.replaceChildren()
+
+  // Reuse initial boot skeleton cards in-place to guarantee zero CLS and zero animation flicker
+  const bootCards = !forceReplace && !renderedExampleListKey
+    ? Array.from(gallery.children).filter((el) => el.classList.contains('is-boot'))
+    : []
+
   renderedExampleCards.length = 0
   renderedExampleListKey = nextListKey
   currentShownBlogs = valid.map((it) => it.blog.trim())
   gallery.dataset.count = String(valid.length)
-  const slots = valid.map((item, i) => buildExampleCard(item, i))
-  const frag = document.createDocumentFragment()
-  for (const slot of slots) frag.appendChild(slot.card)
-  gallery.appendChild(frag)
+
+  let slots
+  if (bootCards.length > 0 && bootCards.length === gallery.children.length) {
+    slots = valid.map((item, i) => buildExampleCard(item, i, bootCards[i] || null))
+    // Remove excess boot skeletons if live list is smaller than default placeholder count
+    for (let i = valid.length; i < bootCards.length; i += 1) {
+      bootCards[i].remove()
+    }
+    // Append additional cards beyond initial boot skeleton count
+    if (slots.length > bootCards.length) {
+      const frag = document.createDocumentFragment()
+      for (let i = bootCards.length; i < slots.length; i += 1) frag.appendChild(slots[i].card)
+      gallery.appendChild(frag)
+    }
+  } else {
+    gallery.replaceChildren()
+    slots = valid.map((item, i) => buildExampleCard(item, i))
+    const frag = document.createDocumentFragment()
+    for (const slot of slots) frag.appendChild(slot.card)
+    gallery.appendChild(frag)
+  }
   examplesSection.hidden = false
 
-  // Lazy-draw canvases outside the initial viewport to keep 9-card mobile rendering smooth
-  if (typeof IntersectionObserver !== 'undefined' && slots.length > 4) {
+  // Eagerly hydrate top 6 cards (2 full desktop rows / 3 mobile rows); lazy-draw remaining cards below the fold
+  if (typeof IntersectionObserver !== 'undefined' && slots.length > 6) {
     const slotByCard = new Map()
     cardObserver = new IntersectionObserver(
       (entries) => {
@@ -383,10 +437,10 @@ function renderExamples(items, { fromLocalSnapshot = false, forceReplace = false
           hydrateExampleCard(slot)
         }
       },
-      { rootMargin: '260px 0px' },
+      { rootMargin: '280px 0px' },
     )
     for (let i = 0; i < slots.length; i += 1) {
-      if (i < 4) {
+      if (i < 6) {
         hydrateExampleCard(slots[i])
       } else {
         slots[i].card.dataset.lazy = '1'
@@ -466,7 +520,10 @@ async function loadExamples({ force = false } = {}) {
         headers: { Accept: 'application/json' },
         ...(force ? { cache: 'no-store' } : {}),
       })
-      if (!res.ok) return
+      if (!res.ok) {
+        if (!renderedExampleListKey) renderExamples([])
+        return
+      }
       payload = await res.json()
     }
     const meta = {
@@ -481,7 +538,7 @@ async function loadExamples({ force = false } = {}) {
     writeCachedExampleSnapshot(payload?.examples, meta)
     renderExamples(payload?.examples, { forceReplace: force })
   } catch {
-    // Optional UI enhancement: fail silently if config endpoint is unavailable
+    if (!renderedExampleListKey) renderExamples([])
   }
 }
 function showError(message) {

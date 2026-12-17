@@ -16,6 +16,7 @@ import {
   CONFIG_EDGE_CACHE_PATH,
   hasPhase1BlockedArticles,
   hydrateFeedFromPersistentBatches,
+  MAX_SHOWCASE_AVATAR_CHARS,
   MAX_SHOWCASE_CARDS,
   normalizeSiteDomain,
   readOpenedBlogsCount,
@@ -53,16 +54,19 @@ function toClientConfigResponse(body, cacheable) {
 }
 
 async function prepareEmbeddedFeed(rawFeed, { siteDomain, signingSecret, kvStore, reportYear }) {
-  if (!rawFeed) return { feed: null, mergedNow: false };
+  if (!rawFeed) return { feed: null, mergedNow: false, oversizedAvatar: false };
   const hadPending = Boolean(rawFeed.pending);
   const hydrated = await hydrateFeedFromPersistentBatches(rawFeed, kvStore);
   const mergedNow = hadPending && !hydrated.pending;
   const slimmed = slimFeedForYear(hydrated, reportYear);
-  const withDomain = siteDomain ? { ...slimmed, serviceDomain: siteDomain } : slimmed;
-  if (!withDomain.pending) return { feed: withDomain, mergedNow, fullMerged: hydrated };
-  if (!hasValidSigningSecret(signingSecret)) return { feed: null, mergedNow: false };
+  const oversizedAvatar =
+    typeof slimmed?.avatar === 'string' && slimmed.avatar.length > MAX_SHOWCASE_AVATAR_CHARS;
+  const trimmedAvatar = oversizedAvatar ? { ...slimmed, avatar: '' } : slimmed;
+  const withDomain = siteDomain ? { ...trimmedAvatar, serviceDomain: siteDomain } : trimmedAvatar;
+  if (!withDomain.pending) return { feed: withDomain, mergedNow, oversizedAvatar, fullMerged: hydrated };
+  if (!hasValidSigningSecret(signingSecret)) return { feed: null, mergedNow: false, oversizedAvatar };
   const signedPending = await signPendingBatches(withDomain.pending, { secret: signingSecret });
-  return { feed: { ...withDomain, pending: signedPending }, mergedNow: false };
+  return { feed: { ...withDomain, pending: signedPending }, mergedNow: false, oversizedAvatar };
 }
 
 export async function buildConfigPayload({
@@ -157,7 +161,7 @@ export async function buildConfigPayload({
           if (waitUntil) waitUntil(writeMerged);
           else await writeMerged;
         }
-        if (hit.stale) triggerStaleRefresh(normalizedUrl, canonicalKey);
+        if (hit.stale || prepared.oversizedAvatar) triggerStaleRefresh(normalizedUrl, canonicalKey);
       }
     }
 

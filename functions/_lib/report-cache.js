@@ -15,9 +15,10 @@ export const REPORT_STALE_TTL_SECONDS = 30 * 24 * 60 * 60; // Keep 30 days to ma
 export const RECENT_TTL_MS = 30 * 24 * 60 * 60 * 1000; // Rolling 30-day retention for opted-in recent showcase
 export const MAX_SHOWCASE_CARDS = 9;
 export const MAX_RECENT_STORED = 80;
+export const MAX_SHOWCASE_AVATAR_CHARS = 96 * 1024; // Cap embedded showcase avatar (~72KB raw) so 1 giant icon can't bloat /api/config
 export const OPENED_TTL_SECONDS = 365 * 24 * 60 * 60; // Keep 1 year so opened-blog count never drops
 export const OPENED_SYNC_INTERVAL_MS = 15 * 60 * 1000; // Sync KV key list at most once per 15 min
-export const CONFIG_EDGE_CACHE_PATH = '/_cache/config/v2';
+export const CONFIG_EDGE_CACHE_PATH = '/_cache/config/v3';
 
 /**
  * Strip non-target-year posts from a wrappedFeed before embedding into `/api/config`

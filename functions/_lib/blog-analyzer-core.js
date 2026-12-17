@@ -386,7 +386,7 @@ export async function safeFetchText(
 
 async function fetchFaviconDataUrl(
   faviconUrl,
-  { fetchImpl = fetch, assertHostname = async () => {}, budget = null, referer = '', timeoutMs = 6000, maxBytes = 1500 * 1024 } = {},
+  { fetchImpl = fetch, assertHostname = async () => {}, budget = null, referer = '', timeoutMs = 6000, maxBytes = 128 * 1024 } = {},
 ) {
   if (!faviconUrl) return '';
   if (/^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml|x-icon|vnd\.microsoft\.icon|avif)(?:;[^,]*)?,/i.test(faviconUrl)) {
@@ -2660,12 +2660,16 @@ export async function analyzeBlogCore(rawUrl, options = {}) {
         bestFeed?.icon,
         new URL('/favicon.ico', origin).href,
       ].filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx);
+      let oversizedFallback = '';
       for (const candidate of iconPool.slice(0, 5)) {
         if (budget.remaining <= 0) break;
         const got = await fetchFaviconDataUrl(candidate, { fetchImpl, assertHostname, budget, referer: origin });
-        if (got) return got;
+        if (!got) continue;
+        // Prefer compact icons (<= 64KB base64); if first hit is bulky, check remaining candidates for a smaller one
+        if (got.length <= 64 * 1024) return got;
+        if (!oversizedFallback || got.length < oversizedFallback.length) oversizedFallback = got;
       }
-      return '';
+      return oversizedFallback;
     })(),
   ]);
   meta.faviconDataUrl = faviconDataUrl;
