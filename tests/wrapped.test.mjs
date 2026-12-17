@@ -2466,3 +2466,53 @@ test('vs-core compares 4 core metrics + 2 bonus contrasts, handles 2-2 ties, and
   assert.equal(parseVsParams('?vs=onlyone.com'), null);
   assert.equal(buildVsPath('/', 'liudon.com', 'yufm.com'), '/?vs=liudon.com,yufm.com');
 });
+
+test('multi-feed discovery upgrades from truncated first alternate feed to fuller declared alternate feed', async () => {
+  const fetched = [];
+  const makeItems = (count, startYear, startMonth) =>
+    Array.from({ length: count }, (_, i) => {
+      const m = ((startMonth - 1 + Math.floor(i / 4)) % 12) + 1;
+      const d = (i % 25) + 1;
+      const y = i === count - 1 && startYear < 2026 ? startYear : 2026;
+      return `<item><title>文章 ${i + 1}</title><link>https://multi.example/p/${i + 1}/</link>` +
+        `<pubDate>${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}T10:00:00+08:00</pubDate>` +
+        `<description>${'完整的中文正文内容段落。'.repeat(25)}</description></item>`;
+    }).join('');
+
+  const mockFetch = async (url) => {
+    const u = String(url);
+    fetched.push(u);
+    if (u === 'https://multi.example/') {
+      return new Response(
+        '<!doctype html><html><head><title>MultiFeed</title>' +
+          '<link rel="alternate" type="application/rss+xml" href="/index.php/feed/">' +
+          '<link rel="alternate" type="application/rss+xml" href="/rss.xml">' +
+          '<link rel="alternate" type="application/atom+xml" href="/atom.xml">' +
+          '</head><body></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+      );
+    }
+    if (u === 'https://multi.example/index.php/feed/') {
+      return new Response(
+        `<?xml version="1.0"?><rss version="2.0"><channel><title>MultiFeed</title>${makeItems(10, 2026, 11)}</channel></rss>`,
+        { status: 200, headers: { 'Content-Type': 'application/rss+xml; charset=utf-8' } },
+      );
+    }
+    if (u === 'https://multi.example/rss.xml') {
+      return new Response(
+        `<?xml version="1.0"?><rss version="2.0"><channel><title>MultiFeed</title>${makeItems(40, 2025, 1)}</channel></rss>`,
+        { status: 200, headers: { 'Content-Type': 'application/rss+xml; charset=utf-8' } },
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  const report = await analyzeBlogCore('https://multi.example/', {
+    year: 2026,
+    fetchImpl: mockFetch,
+    assertHostname: async () => {},
+  });
+  assert.equal(report.wrappedFeed.posts.filter((p) => p.date.startsWith('2026-')).length, 39);
+  assert.equal(report.wrappedFeed.incomplete, false);
+  assert.ok(!fetched.includes('https://multi.example/atom.xml'), 'Should stop once full multi-year feed is found');
+});

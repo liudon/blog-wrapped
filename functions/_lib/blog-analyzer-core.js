@@ -2493,21 +2493,52 @@ export async function analyzeBlogCore(rawUrl, options = {}) {
     message: `找到《${meta.title}》了，正在翻看文章…`,
   });
 
+  const declaredFeedUrls = meta.feedLinks
+    .sort((a, b) => {
+      const score = (t) => (t.includes('rss') || t.includes('atom') ? 0 : 1);
+      return score(a.type) - score(b.type);
+    })
+    .map((f) => f.url)
+    .filter((u, idx, arr) => arr.indexOf(u) === idx);
+  const declaredFeedSet = new Set(declaredFeedUrls);
   const feedCandidates = [
-    ...meta.feedLinks
-      .sort((a, b) => {
-        const score = (t) => (t.includes('rss') || t.includes('atom') ? 0 : 1);
-        return score(a.type) - score(b.type);
-      })
-      .map((f) => f.url),
+    ...declaredFeedUrls,
     ...COMMON_FEED_PATHS.map((p) => new URL(p, origin).href),
   ].filter((u, idx, arr) => arr.indexOf(u) === idx);
+
+  const countFeedInYear = (feed) =>
+    (feed?.items || []).filter((it) => toZonedParts(it.timestamp, 'Asia/Shanghai').year === year).length;
+  const countFeedFullText = (feed) =>
+    (feed?.items || []).filter((it) => it.hasFullContent).length;
+  const isFeedBetter = (candidate, current) => {
+    if (!current) return true;
+    const candYear = countFeedInYear(candidate);
+    const currYear = countFeedInYear(current);
+    if (candYear !== currYear) return candYear > currYear;
+    if (candidate.items.length !== current.items.length) return candidate.items.length > current.items.length;
+    return countFeedFullText(candidate) > countFeedFullText(current);
+  };
+  const isFeedLikelyTruncatedForYear = (feed) => {
+    if (!feed || !feed.items?.length) return true;
+    const oldestTs = feed.items.reduce((m, it) => Math.min(m, it.timestamp), Infinity);
+    if (!Number.isFinite(oldestTs)) return true;
+    if (toZonedParts(oldestTs, 'Asia/Shanghai').year < year) return false;
+    return feed.items.length <= 25;
+  };
 
   let bestFeed = directFeed && directFeed.items.length > 0 ? directFeed : null;
   let bestFeedUrl = bestFeed ? effectiveUrl : null;
   if (!bestFeed) {
+    let extraDeclaredTried = 0;
     for (const candidate of feedCandidates.slice(0, 7)) {
       if (budget.remaining <= 0) break;
+      // If the first valid feed looks truncated (e.g. Typecho `/index.php/feed/` returning only 10 items),
+      // keep checking up to 3 other explicitly declared `<link rel="alternate">` feeds for a fuller archive.
+      if (bestFeed) {
+        if (!isFeedLikelyTruncatedForYear(bestFeed)) break;
+        if (!declaredFeedSet.has(candidate) || extraDeclaredTried >= 3) continue;
+        extraDeclaredTried += 1;
+      }
       try {
         const res = await safeFetchText(candidate, {
           timeoutMs: 7000,
@@ -2518,9 +2549,11 @@ export async function analyzeBlogCore(rawUrl, options = {}) {
         });
         const parsedFeed = parseFeed(res.text, res.finalUrl);
         if (parsedFeed && parsedFeed.items.length > 0) {
-          bestFeed = parsedFeed;
-          bestFeedUrl = res.finalUrl;
-          break;
+          if (isFeedBetter(parsedFeed, bestFeed)) {
+            bestFeed = parsedFeed;
+            bestFeedUrl = res.finalUrl;
+          }
+          if (!isFeedLikelyTruncatedForYear(bestFeed)) break;
         }
       } catch (err) {
         if (err?.code === 'BUDGET_EXHAUSTED') break;
