@@ -25,8 +25,10 @@ export const vsPalettes = [
     muted: '#7d7d76',
     rule: '#26262a',
     loserBorder: '#323236',
-    frameBg: '#09090a',
-    watermark: '#ffffff0c',
+    frameBg: '#0b0b0c',
+    frameShadow: lime,
+    watermarkStroke: 'rgba(220,255,84,0.42)',
+    cardStroke: 'rgba(255,255,255,0.18)',
   },
   {
     id: 'pink-ink',
@@ -39,8 +41,10 @@ export const vsPalettes = [
     muted: '#692145',
     rule: 'rgba(14,14,15,0.2)',
     loserBorder: 'rgba(14,14,15,0.38)',
-    frameBg: '#121013',
-    watermark: '#ffffff0c',
+    frameBg: '#0b0b0c',
+    frameShadow: pink,
+    watermarkStroke: 'rgba(246,102,176,0.42)',
+    cardStroke: 'rgba(14,14,15,0.28)',
   },
   {
     id: 'blue-lime',
@@ -53,8 +57,10 @@ export const vsPalettes = [
     muted: '#9ea2ff',
     rule: 'rgba(248,246,240,0.22)',
     loserBorder: 'rgba(248,246,240,0.34)',
-    frameBg: '#0b0c1c',
-    watermark: '#ffffff0d',
+    frameBg: '#0b0b0c',
+    frameShadow: lime,
+    watermarkStroke: 'rgba(220,255,84,0.42)',
+    cardStroke: 'rgba(255,255,255,0.22)',
   },
   {
     id: 'orange-ink',
@@ -67,8 +73,10 @@ export const vsPalettes = [
     muted: '#6e3211',
     rule: 'rgba(14,14,15,0.2)',
     loserBorder: 'rgba(14,14,15,0.38)',
-    frameBg: '#17110d',
-    watermark: '#ffffff0c',
+    frameBg: '#0b0b0c',
+    frameShadow: orange,
+    watermarkStroke: 'rgba(255,128,57,0.42)',
+    cardStroke: 'rgba(14,14,15,0.28)',
   },
   {
     id: 'paper-blue',
@@ -81,8 +89,10 @@ export const vsPalettes = [
     muted: '#87877d',
     rule: '#dbd8cf',
     loserBorder: '#c9c6bc',
-    frameBg: '#111113',
-    watermark: '#ffffff0b',
+    frameBg: '#0b0b0c',
+    frameShadow: blue,
+    watermarkStroke: 'rgba(52,57,245,0.52)',
+    cardStroke: 'rgba(14,14,15,0.22)',
   },
 ]
 
@@ -367,70 +377,90 @@ export function drawVsPoster(canvas, vs, paletteIndex = 0, sizeId = 'story') {
     return canvas
   }
 
-  // Framed Square (1:1) & Wide (4:3) layout: subtle dark outer canvas with giant 2026 watermark
+  // Framed Square (1:1) & Wide (4:3) layout: matte dark canvas + giant neon-outlined year + hard offset accent shadow
   ctx.fillStyle = p.frameBg
   ctx.fillRect(0, 0, size.w, size.h)
 
-  // Subtle dotted texture
-  ctx.fillStyle = 'rgba(255,255,255,0.06)'
-  for (let gx = 24; gx < size.w; gx += 34) {
-    for (let gy = 24; gy < size.h; gy += 34) {
-      ctx.fillRect(gx, gy, 2, 2)
-    }
-  }
-
-  // Giant outlined watermark year in background
+  // Giant outlined year watermark spanning left & right wings behind the centered card.
+  // Draw double-width stroke followed by solid frameBg fill to erase variable-font inner overlaps cleanly!
+  const yearStr = String(vs.year)
   ctx.save()
-  ctx.strokeStyle = p.watermark
-  ctx.lineWidth = 4
-  ctx.font = `900 ${size.id === 'wide' ? 360 : 280}px ${display}`
+  ctx.strokeStyle = p.watermarkStroke
+  ctx.fillStyle = p.frameBg
+  ctx.lineWidth = 7
+  ctx.lineJoin = 'round'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.strokeText(String(vs.year), size.w / 2, size.h / 2)
+  if (size.id === 'square') {
+    const topTwo = yearStr.slice(0, 2)
+    const botTwo = yearStr.slice(2)
+    ctx.font = `900 455px ${display}`
+    ctx.strokeText(topTwo, size.w / 2, size.h * 0.285, size.w * 0.92)
+    ctx.fillText(topTwo, size.w / 2, size.h * 0.285, size.w * 0.92)
+    ctx.strokeText(botTwo, size.w / 2, size.h * 0.685, size.w * 0.92)
+    ctx.fillText(botTwo, size.w / 2, size.h * 0.685, size.w * 0.92)
+  } else {
+    ctx.font = `900 420px ${display}`
+    ctx.strokeText(yearStr, size.w / 2, size.h * 0.485)
+    ctx.fillText(yearStr, size.w / 2, size.h * 0.485)
+  }
   ctx.restore()
 
-  // Centered rounded inner 9:16 card
-  const innerH = size.h - 108
+  // Centered rounded inner 9:16 card with crisp neo-brutalist solid accent offset shadow
+  const topPad = 42
+  const bottomReserve = 96
+  const innerH = size.h - topPad - bottomReserve
   const innerW = innerH * (540 / 960)
-  const ix = (size.w - innerW) / 2
-  const iy = (size.h - innerH) / 2
+  const ix = Math.round((size.w - innerW) / 2)
+  const iy = topPad
+  const radius = 30
+  const shadowOffset = 18
 
+  // Solid accent offset shadow block
   ctx.save()
-  ctx.shadowColor = 'rgba(0,0,0,0.55)'
-  ctx.shadowBlur = 44
-  ctx.shadowOffsetY = 16
-  roundedRect(ctx, ix, iy, innerW, innerH, 28)
-  ctx.fillStyle = p.bg
+  roundedRect(ctx, ix + shadowOffset, iy + shadowOffset, innerW, innerH, radius)
+  ctx.fillStyle = p.frameShadow
   ctx.fill()
   ctx.restore()
 
+  // Inner card clip & render
   ctx.save()
-  roundedRect(ctx, ix, iy, innerW, innerH, 28)
+  roundedRect(ctx, ix, iy, innerW, innerH, radius)
+  ctx.fillStyle = p.bg
+  ctx.fill()
   ctx.clip()
   ctx.translate(ix, iy)
   ctx.scale(innerW / 540, innerH / 960)
   drawVsInnerCard(ctx, vs, paletteIndex)
   ctx.restore()
 
+  // Crisp card outline
   ctx.save()
-  roundedRect(ctx, ix, iy, innerW, innerH, 28)
+  roundedRect(ctx, ix, iy, innerW, innerH, radius)
   ctx.lineWidth = 2
-  ctx.strokeStyle = 'rgba(255,255,255,0.22)'
+  ctx.strokeStyle = p.cardStroke
   ctx.stroke()
   ctx.restore()
 
-  // Corner labels on framed exports
+  // Crisp bright bottom footer bar (brand icon + domain on left, matchup on right)
   const domain = getServiceDomain(
     undefined,
     vs.left?.serviceDomain || vs.right?.serviceDomain || '',
   )
-  ctx.fillStyle = 'rgba(248,246,240,0.45)'
-  ctx.font = `700 18px ${mono}`
+  const footY = size.h - 34
+  const padX = 42
+  drawRssBrand(ctx, padX, footY - 21, 24, paper, black)
+  ctx.fillStyle = paper
+  ctx.font = `700 22px ${mono}`
   ctx.textBaseline = 'alphabetic'
   ctx.textAlign = 'left'
-  ctx.fillText(domain, 40, size.h - 32)
+  ctx.fillText(truncateText(ctx, domain, size.w * 0.45), padX + 36, footY)
   ctx.textAlign = 'right'
-  ctx.fillText(`${vs.left.host} vs ${vs.right.host}`, size.w - 40, size.h - 32)
+  ctx.fillText(
+    truncateText(ctx, `${vs.left.host} vs ${vs.right.host}`, size.w * 0.45),
+    size.w - padX,
+    footY,
+  )
 
   return canvas
 }

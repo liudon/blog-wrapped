@@ -122,7 +122,7 @@ export function openVsPage(
       const b = (inputB?.value || '').trim()
       if (!a || !b) {
         if (errEl) {
-          errEl.textContent = '请输入两个博客地址后再开始对比。'
+          errEl.textContent = '请输入两个博客地址后再开始对战。'
           errEl.hidden = false
         }
         if (!a) inputA?.focus()
@@ -177,7 +177,7 @@ export function openVsPage(
             <span class="vs-pair-sep" aria-hidden="true">vs</span>
             <input name="b" type="url" value="${esc(valB)}" placeholder="朋友的博客" aria-label="第二个博客地址" autocapitalize="off" spellcheck="false" autocomplete="url" maxlength="2048" required>
           </div>
-          <button type="submit" class="vs-compare-btn">开始对比 →</button>
+          <button type="submit" class="vs-compare-btn">开始对战 →</button>
           <p class="vs-form-error" role="alert" hidden></p>
         </form>
       </section>

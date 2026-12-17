@@ -630,7 +630,7 @@ function wireVsEntryForm(formEl, inputA, inputB, errEl, { onBeforeStart = null }
     const b = inputB.value.trim()
     if (!a || !b) {
       if (errEl) {
-        errEl.textContent = '请输入两个博客地址后再开始对比。'
+        errEl.textContent = '请输入两个博客地址后再开始对战。'
         errEl.hidden = false
       }
       if (!a) inputA.focus()
