@@ -16,8 +16,9 @@
   <link rel="modulepreload" href="./batch-runner.js">
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./story.css">
+  <link rel="stylesheet" href="./vs.css">
   <script>
-    if (!/[?&](?:blog|url)=/.test(location.search)) {
+    if (!/[?&](?:blog|url|vs)=/.test(location.search)) {
       window.__wrappedConfigPromise = fetch('/api/config', { headers: { Accept: 'application/json' } })
         .then(function (r) { return r.ok ? r.json() : null })
         .catch(function () { return null })
@@ -67,6 +68,7 @@
   <div id="landing">
     <header class="wrap nav">
       <a href="./" class="brand" aria-label="Blog Wrapped 首页"><img src="./logo.svg" alt="">Blog Wrapped</a>
+      <a href="#vs-entry" class="nav-vs" id="nav-vs">博客对战</a>
     </header>
     <main class="wrap hero">
       <section class="intro">
@@ -123,6 +125,21 @@
       </div>
       <div id="examples"></div>
     </section>
+    <section class="wrap vs-entry" id="vs-entry" aria-labelledby="vs-entry-title">
+      <div class="vs-entry-copy">
+        <span class="vs-entry-eyebrow" id="vs-entry-title">HEAD TO HEAD · 博客对战</span>
+        <p>把你的 2026 和朋友放在一起比一比：发文篇数、年度总字数、活跃周数与篇均字数。</p>
+      </div>
+      <form id="vs-form" class="vs-entry-form" novalidate>
+        <div class="vs-entry-inputs">
+          <input id="vs-a" name="a" type="url" placeholder="输入你的博客" aria-label="你的博客地址" autocapitalize="off" spellcheck="false" autocomplete="url" maxlength="2048" required>
+          <span class="vs-entry-sep" aria-hidden="true">vs</span>
+          <input id="vs-b" name="b" type="url" placeholder="朋友的博客" aria-label="朋友的博客地址" autocapitalize="off" spellcheck="false" autocomplete="url" maxlength="2048" required>
+        </div>
+        <button type="submit" class="vs-entry-btn">开始对比 →</button>
+        <div role="alert" id="vs-error" class="vs-entry-error" hidden></div>
+      </form>
+    </section>
     <footer class="wrap foot">
       <div class="foot-meta">
         <span>© <span id="copyright">2026</span> Blog Wrapped</span>
@@ -154,6 +171,24 @@
     </div>
     <button class="confirm">知道了</button>
   </dialog>
+  <dialog id="vs-dialog" aria-labelledby="vs-dialog-title">
+    <button type="button" class="dismiss" aria-label="关闭"><svg class="icon"><use href="#close"/></svg></button>
+    <h2 id="vs-dialog-title">博客对战</h2>
+    <p class="vs-dialog-desc">输入朋友的博客地址，看看谁赢下 2026 四项核心指标。</p>
+    <form id="vs-dialog-form" class="vs-dialog-form" novalidate>
+      <label class="vs-dialog-label">
+        <span>你的博客</span>
+        <input id="vs-dlg-a" name="a" type="url" placeholder="输入你的博客地址" autocapitalize="off" spellcheck="false" autocomplete="url" maxlength="2048" required>
+      </label>
+      <label class="vs-dialog-label">
+        <span>对手博客</span>
+        <input id="vs-dlg-b" name="b" type="url" placeholder="输入朋友的博客地址" autocapitalize="off" spellcheck="false" autocomplete="url" maxlength="2048" required>
+      </label>
+      <div role="alert" id="vs-dialog-error" class="vs-entry-error" hidden></div>
+      <button type="submit" class="confirm">开始对比 →</button>
+    </form>
+  </dialog>
+  <section id="vs" hidden aria-label="博客对战"></section>
   <section id="story" hidden aria-label="年度故事"></section>
   <section id="loading" hidden aria-label="正在生成年报"></section>
 </body>

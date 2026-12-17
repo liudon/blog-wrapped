@@ -248,9 +248,12 @@ function sharePage(data, { fromShareLink = false, blogSlug = '' } = {}) {
   const showcaseBtn = canShowcase
     ? `<button type="button" class="showcase-btn${data.showcased ? ' is-active' : ''}" aria-pressed="${data.showcased ? 'true' : 'false'}"><span>${data.showcased ? '✓ 已展示到首页' : '✦ 展示到首页'}</span></button>`
     : ''
+  const challengeBtn = canShare
+    ? `<button type="button" class="vs-challenge-btn">博客对战</button>`
+    : ''
   const footerLinks = isSample
     ? `<button type="button" class="replay">${icon('repeat')}重播</button>`
-    : `<button type="button" class="replay">${icon('repeat')}重播</button>${showcaseBtn}<button type="button" class="return">${showMakeMine ? '生成我的年报' : '返回首页'} ${icon('arrow')}</button>`
+    : `<button type="button" class="replay">${icon('repeat')}重播</button>${challengeBtn}${showcaseBtn}<button type="button" class="return">${showMakeMine ? '生成我的年报' : '返回首页'} ${icon('arrow')}</button>`
   return `
     <div class="badge-climax" role="button" tabindex="0" aria-label="年度称号揭晓，轻触查看分享卡片">
       <div class="climax-sparks" aria-hidden="true">${cells(4, () => `<i>${spark}</i>`)}</div>
@@ -682,6 +685,7 @@ function setupPoster(slide, data, replay, exit, {
   blogSlug = '',
   fromShareLink = false,
   onShowcaseChange = null,
+  onChallenge = null,
   state,
   storyRoot,
   setOverlayInert,
@@ -989,6 +993,10 @@ function setupPoster(slide, data, replay, exit, {
       }
     }
   }
+  const vsChallengeBtn = slide.querySelector('.vs-challenge-btn')
+  if (vsChallengeBtn && onChallenge) {
+    vsChallengeBtn.onclick = () => onChallenge(blogSlug)
+  }
   const showcaseBtn = slide.querySelector('.showcase-btn')
   if (showcaseBtn && data.showcaseToken) {
     let busyShowcase = false
@@ -1120,7 +1128,7 @@ function setupPoster(slide, data, replay, exit, {
   }
 }
 
-export function openStory(data, exit, { shareUrl = '', blogSlug = '', fromShareLink = false, onShowcaseChange = null } = {}) {
+export function openStory(data, exit, { shareUrl = '', blogSlug = '', fromShareLink = false, onShowcaseChange = null, onChallenge = null } = {}) {
   if (data.avatar && !data._avatarImg) {
     const img = new Image()
     img.src = data.avatar
@@ -1278,6 +1286,7 @@ export function openStory(data, exit, { shareUrl = '', blogSlug = '', fromShareL
         blogSlug,
         fromShareLink,
         onShowcaseChange,
+        onChallenge,
         state: posterState,
         storyRoot: story,
         setOverlayInert(locked) {
@@ -1305,6 +1314,7 @@ export function openStory(data, exit, { shareUrl = '', blogSlug = '', fromShareL
     frame = requestAnimationFrame(tick)
   }
   function key(event) {
+    if (document.querySelector('dialog[open]') || event.target?.closest?.('input,textarea,dialog')) return
     if (posterCtrl?.hasOverlay()) {
       if (event.key === 'Escape') {
         event.preventDefault()

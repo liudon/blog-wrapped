@@ -25,6 +25,7 @@ import { onRequestGet as configHandler } from '../functions/api/config.js';
 import { onRequestGet as reportHandler } from '../functions/api/report.js';
 import { onRequestPost as showcaseHandler } from '../functions/api/showcase.js';
 import { parseExampleBlogs } from '../functions/_lib/site-config.js';
+import { buildVsPath, compareBlogs, parseVsParams } from '../public/vs-core.js';
 import {
   addRecentBlog,
   computeBatchCacheHash,
@@ -1778,6 +1779,10 @@ test('public/ contains complete Blog Wrapped frontend assets, Cloudflare routes,
     'poster.js',
     'rank.js',
     'cohorts/2026.js',
+    'vs.css',
+    'vs.js',
+    'vs-core.js',
+    'vs-poster.js',
     'logo.svg',
     'paper-trails.mp3',
     'fonts/unbounded.woff2',
@@ -1788,7 +1793,7 @@ test('public/ contains complete Blog Wrapped frontend assets, Cloudflare routes,
   }
   const routes = JSON.parse(fs.readFileSync(path.join(publicDir, '_routes.json'), 'utf8'));
   assert.deepEqual(routes.include, ['/api/*']);
-  for (const jsFile of ['app.js', 'batch-runner.js', 'story.js', 'stats.js', 'poster.js', 'rank.js', 'cohorts/2026.js']) {
+  for (const jsFile of ['app.js', 'batch-runner.js', 'story.js', 'stats.js', 'poster.js', 'rank.js', 'cohorts/2026.js', 'vs.js', 'vs-core.js', 'vs-poster.js']) {
     execFileSync(process.execPath, ['--check', path.join(publicDir, jsFile)], {
       stdio: 'pipe',
     });
@@ -1813,6 +1818,9 @@ test('public/ contains complete Blog Wrapped frontend assets, Cloudflare routes,
   const indexHtml = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
   assert.match(indexHtml, /id="examples-section"/);
   assert.match(indexHtml, /id="examples"/);
+  assert.match(indexHtml, /id="vs-entry"/);
+  assert.match(indexHtml, /id="vs-dialog"/);
+  assert.match(indexHtml, /id="vs"/);
   const wrangler = JSON.parse(fs.readFileSync(path.join(ROOT, 'wrangler.jsonc'), 'utf8'));
   assert.equal(wrangler.main, 'worker.js');
   assert.equal(wrangler.keep_vars, true);
@@ -2388,4 +2396,73 @@ test('hash-routed SPA blogs preserve distinct #/article/... items without collap
   );
   assert.equal(deduped.items.length, 1);
   assert.equal(deduped.items[0].wordCount, 900);
+});
+
+test('vs-core compares 4 core metrics + 2 bonus contrasts, handles 2-2 ties, and parses/builds /?vs= URLs', () => {
+  const blogA = {
+    year: 2026,
+    title: '流动',
+    host: 'liudon.com',
+    count: 43,
+    words: 102000,
+    activeWeeks: 19,
+    peak: 5,
+    monthSummary: { poster: ['高产月份', '6 月'] },
+    topics: [{ term: 'AI', count: 14 }],
+    partial: false,
+    incomplete: false,
+  };
+  const blogB = {
+    year: 2026,
+    title: '慢墨',
+    host: 'yufm.com',
+    count: 40,
+    words: 23000,
+    activeWeeks: 15,
+    peak: 8,
+    monthSummary: { poster: ['高产月份', '9 月'] },
+    topics: [{ term: '写字', count: 37 }],
+    partial: false,
+    incomplete: false,
+  };
+
+  const res = compareBlogs(blogA, blogB);
+  assert.equal(res.overallWinner, 'left');
+  assert.equal(res.leftScore, 4);
+  assert.equal(res.rightScore, 0);
+  assert.equal(res.scoreDisplay, '4–0');
+  assert.equal(res.headline, '流动 拿下这一局');
+  assert.deepEqual(res.rows.map((r) => r.label), ['发文篇数', '年度总字数', '活跃周数', '篇均字数']);
+  assert.equal(res.rows[3].leftVal, Math.round(102000 / 43));
+  assert.equal(res.bonus[0].leftDisplay, '6 月');
+  assert.equal(res.bonus[1].rightDisplay, '写字');
+  assert.equal(res.hasPartialWords, false);
+
+  // 2-2 tie: high-volume short writer vs low-volume long-form essayist
+  const shortWriter = {
+    ...blogA,
+    title: '日更派',
+    count: 50,
+    words: 30000, // avg 600
+    activeWeeks: 30,
+  };
+  const longWriter = {
+    ...blogB,
+    title: '长文派',
+    count: 10,
+    words: 45000, // avg 4500
+    activeWeeks: 10,
+    partial: true,
+  };
+  const tied = compareBlogs(shortWriter, longWriter);
+  assert.equal(tied.overallWinner, 'tie');
+  assert.equal(tied.leftScore, 2);
+  assert.equal(tied.rightScore, 2);
+  assert.equal(tied.scoreDisplay, '2–2');
+  assert.equal(tied.headline, '势均力敌，打成平手');
+  assert.equal(tied.hasPartialWords, true);
+
+  assert.deepEqual(parseVsParams('?vs=liudon.com,yufm.com'), { left: 'liudon.com', right: 'yufm.com' });
+  assert.equal(parseVsParams('?vs=onlyone.com'), null);
+  assert.equal(buildVsPath('/', 'liudon.com', 'yufm.com'), '/?vs=liudon.com,yufm.com');
 });

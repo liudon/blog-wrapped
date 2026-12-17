@@ -2,6 +2,8 @@ import { summarize, shareableBlogParam } from './stats.js'
 import { completeWrappedFeed } from './batch-runner.js'
 import { openStory, prologue } from './story.js'
 import { drawPoster, layoutNames } from './poster.js'
+import { openVsPage } from './vs.js'
+import { buildVsPath, parseVsParams } from './vs-core.js'
 
 const REPORT_YEAR = 2026
 const $ = id => document.getElementById(id)
@@ -9,6 +11,16 @@ const url = $('url')
 const form = $('generate')
 const error = $('error')
 const help = $('help')
+const vsDialog = $('vs-dialog')
+const vsDialogForm = $('vs-dialog-form')
+const vsDlgA = $('vs-dlg-a')
+const vsDlgB = $('vs-dlg-b')
+const vsDlgErr = $('vs-dialog-error')
+const vsForm = $('vs-form')
+const vsInputA = $('vs-a')
+const vsInputB = $('vs-b')
+const vsErr = $('vs-error')
+const navVs = $('nav-vs')
 const examplesSection = $('examples-section')
 const openedStat = $('opened-stat')
 const shuffleBtn = $('examples-shuffle')
@@ -24,10 +36,18 @@ help.onclick = event => {
   if (event.target === help && !help.matches(':hover')) help.close()
 }
 
+if (vsDialog) {
+  vsDialog.querySelector('.dismiss')?.addEventListener('click', () => vsDialog.close())
+  vsDialog.onclick = event => {
+    if (event.target === vsDialog && !vsDialog.matches(':hover')) vsDialog.close()
+  }
+}
+
 let source = ''
 let lastFeed = null
 let controller
 let closeStory
+let closeVs
 let examplesLoaded = false
 let showcaseNeedsRefresh = false
 let shufflingExamples = false
@@ -521,14 +541,144 @@ function present(result, { push = true, replace = false, fromShareLink = false, 
       showcaseNeedsRefresh = true
       renderedExampleListKey = ''
     },
+    onChallenge(slug) {
+      if (!vsDialog || !vsDlgA || !vsDlgB) return
+      vsDlgA.value = slug || ''
+      vsDlgB.value = ''
+      if (vsDlgErr) {
+        vsDlgErr.textContent = ''
+        vsDlgErr.hidden = true
+      }
+      vsDialog.showModal()
+      requestAnimationFrame(() => vsDlgB.focus())
+    },
   })
+}
+
+async function fetchFeedForVs(rawTarget, { signal, onProgress } = {}) {
+  const slug = shareableBlogParam(rawTarget) || rawTarget.trim()
+  const key = slug.toLowerCase()
+  const cachedMem =
+    exampleFeeds.get(slug) ||
+    exampleFeeds.get(key) ||
+    (source === `${rawTarget}@${REPORT_YEAR}` || source === `${slug}@${REPORT_YEAR}` ? lastFeed : null)
+  if (cachedMem && !cachedMem.pending) {
+    onProgress?.(95, '已命中缓存…')
+    return cachedMem
+  }
+  const feed = await fetchReportViaBackend(rawTarget, REPORT_YEAR, signal, onProgress, { refresh: false })
+  if (slug) exampleFeeds.set(slug, feed)
+  return feed
+}
+
+function startVs(rawA, rawB, { push = true } = {}) {
+  const a = String(rawA || '').trim()
+  const b = String(rawB || '').trim()
+  if (!a || !b) return
+  const slugA = shareableBlogParam(a) || a
+  const slugB = shareableBlogParam(b) || b
+  controller?.abort()
+  closeStory?.()
+  closeStory = null
+  closeVs?.()
+  closeVs = null
+  if (vsDialog?.open) vsDialog.close()
+
+  const targetPath = buildVsPath(location.pathname, slugA, slugB)
+  if (push) history.pushState({ vs: true }, '', targetPath)
+
+  closeVs = openVsPage(
+    { leftInput: a, rightInput: b },
+    {
+      fetchFeed: fetchFeedForVs,
+      onHome() {
+        history.pushState(null, '', location.pathname)
+        syncRoute()
+      },
+      onCompare(nextA, nextB) {
+        startVs(nextA, nextB, { push: true })
+      },
+      onOpenBlog(slug) {
+        const cached = exampleFeeds.get(slug)
+        if (cached) {
+          closeVs?.()
+          closeVs = null
+          show(cached, `${slug}@${REPORT_YEAR}`, { push: true, fromShareLink: true, rawInput: slug })
+          return
+        }
+        const target = `${location.pathname}?blog=${encodeURIComponent(slug)}&year=${REPORT_YEAR}`
+        history.pushState({ story: true }, '', target)
+        syncRoute()
+      },
+    },
+  )
+}
+
+function wireVsEntryForm(formEl, inputA, inputB, errEl, { onBeforeStart = null } = {}) {
+  if (!formEl || !inputA || !inputB) return
+  const clearErr = () => {
+    if (errEl) {
+      errEl.textContent = ''
+      errEl.hidden = true
+    }
+  }
+  inputA.addEventListener('input', clearErr)
+  inputB.addEventListener('input', clearErr)
+  formEl.onsubmit = (event) => {
+    event.preventDefault()
+    const a = inputA.value.trim()
+    const b = inputB.value.trim()
+    if (!a || !b) {
+      if (errEl) {
+        errEl.textContent = '请输入两个博客地址后再开始对比。'
+        errEl.hidden = false
+      }
+      if (!a) inputA.focus()
+      else inputB.focus()
+      return
+    }
+    const normA = (shareableBlogParam(a) || a).toLowerCase()
+    const normB = (shareableBlogParam(b) || b).toLowerCase()
+    if (normA === normB) {
+      if (errEl) {
+        errEl.textContent = '请输入两个不同的博客地址。'
+        errEl.hidden = false
+      }
+      inputB.focus()
+      return
+    }
+    onBeforeStart?.()
+    startVs(a, b, { push: true })
+  }
+}
+
+wireVsEntryForm(vsForm, vsInputA, vsInputB, vsErr)
+wireVsEntryForm(vsDialogForm, vsDlgA, vsDlgB, vsDlgErr, {
+  onBeforeStart: () => vsDialog?.close(),
+})
+
+if (navVs) {
+  navVs.onclick = (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+    event.preventDefault()
+    $('vs-entry')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setTimeout(() => vsInputA?.focus({ preventScroll: true }), 320)
+  }
 }
 
 function syncRoute() {
   controller?.abort()
   closeStory?.()
   closeStory = null
+  closeVs?.()
+  closeVs = null
+  if (vsDialog?.open) vsDialog.close()
   $('landing').inert = false
+  const vsPair = parseVsParams(location.search)
+  if (vsPair) {
+    startVs(vsPair.left, vsPair.right, { push: false })
+    return
+  }
   const params = new URLSearchParams(location.search)
   const blogParam = (params.get('blog') || params.get('url') || '').trim()
   const wantRefresh = params.get('refresh') === '1'
@@ -538,6 +688,8 @@ function syncRoute() {
     if (!wantRefresh && cacheKey === source && lastFeed) {
       const data = summarize(lastFeed, REPORT_YEAR)
       if (data) present(data, { push: false, fromShareLink: true, rawInput: blogParam })
+    } else if (!wantRefresh && exampleFeeds.has(blogParam)) {
+      show(exampleFeeds.get(blogParam), cacheKey, { push: false, fromShareLink: true, rawInput: blogParam })
     } else {
       submit({ push: false, replace: wantRefresh, fromShareLink: true, refresh: wantRefresh })
     }

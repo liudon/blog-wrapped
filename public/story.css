@@ -352,11 +352,11 @@ a.article:hover strong{text-decoration:underline}
   .progress button:hover:before{opacity:.55}
   .end-links button:hover{text-decoration:underline;text-underline-offset:1cqw}
 }
-.end-links{justify-content:space-between}
+.end-links{justify-content:space-between;flex-wrap:wrap;row-gap:1.2cqw}
 .end-links:has(> :only-child){justify-content:center}
-.end-links button{font-size:3.25cqw;gap:1cqw;padding:1.5cqw 0;white-space:nowrap}
-.showcase-btn{color:#ffffffc8;transition:color .18s,opacity .18s}
-.showcase-btn:hover{color:var(--paper)}
+.end-links button{font-size:3.2cqw;gap:1cqw;padding:1.5cqw 0;white-space:nowrap}
+.vs-challenge-btn,.showcase-btn{color:#ffffffc8;transition:color .18s,opacity .18s}
+.vs-challenge-btn:hover,.showcase-btn:hover{color:var(--paper)}
 .showcase-btn.is-active{color:var(--acid)}
 .showcase-btn:disabled{opacity:.5;cursor:wait}
 .return{color:var(--acid)}
