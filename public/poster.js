@@ -39,10 +39,17 @@ export function avatar(data) {
     ctx.fillStyle = paper
     ctx.fillRect(0, 0, 288, 288)
     const img = data._avatarImg
-    const side = Math.min(img.naturalWidth, img.naturalHeight)
-    const sx = (img.naturalWidth - side) / 2
-    const sy = (img.naturalHeight - side) / 2
-    ctx.drawImage(img, sx, sy, side, side, 0, 0, 288, 288)
+    const isSvg = typeof data.avatar === 'string' && data.avatar.startsWith('data:image/svg+xml')
+    if (isSvg || img.naturalWidth === img.naturalHeight) {
+      // Use 5-arg drawImage for SVGs (avoids browser 9-arg viewBox crop bug when SVG lacks width/height)
+      // and for already-square rasters.
+      ctx.drawImage(img, 0, 0, 288, 288)
+    } else {
+      const side = Math.min(img.naturalWidth, img.naturalHeight)
+      const sx = (img.naturalWidth - side) / 2
+      const sy = (img.naturalHeight - side) / 2
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, 288, 288)
+    }
     return canvas
   }
   ctx.scale(18, 18)

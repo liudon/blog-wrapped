@@ -953,10 +953,13 @@ export function extractHomepageMetadata(html, baseUrl) {
       let score;
       if (isMaskIcon) {
         score = 0.5;
-      } else if (isSvg) {
+      } else if (isApple && (dim === 0 || dim <= 220)) {
+        // apple-touch-icon is specifically designed for full-bleed rounded-square tiles
         score = 6;
       } else if ((isRaster || isApple) && dim >= 96 && dim <= 220) {
         score = 5;
+      } else if (isSvg) {
+        score = 4.5;
       } else if (isApple) {
         score = 4;
       } else if (isRaster && dim > 220) {
