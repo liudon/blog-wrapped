@@ -44,7 +44,7 @@ export const vsPalettes = [
     frameBg: '#0b0b0c',
     frameShadow: pink,
     watermarkStroke: 'rgba(246,102,176,0.42)',
-    cardStroke: 'rgba(14,14,15,0.28)',
+    cardStroke: 'rgba(14,14,15,0.22)',
   },
   {
     id: 'blue-lime',
@@ -58,9 +58,9 @@ export const vsPalettes = [
     rule: 'rgba(248,246,240,0.22)',
     loserBorder: 'rgba(248,246,240,0.34)',
     frameBg: '#0b0b0c',
-    frameShadow: lime,
-    watermarkStroke: 'rgba(220,255,84,0.42)',
-    cardStroke: 'rgba(255,255,255,0.22)',
+    frameShadow: blue,
+    watermarkStroke: 'rgba(52,57,245,0.58)',
+    cardStroke: 'rgba(14,14,15,0.22)',
   },
   {
     id: 'orange-ink',
@@ -76,7 +76,7 @@ export const vsPalettes = [
     frameBg: '#0b0b0c',
     frameShadow: orange,
     watermarkStroke: 'rgba(255,128,57,0.42)',
-    cardStroke: 'rgba(14,14,15,0.28)',
+    cardStroke: 'rgba(14,14,15,0.22)',
   },
   {
     id: 'paper-blue',
@@ -90,9 +90,9 @@ export const vsPalettes = [
     rule: '#dbd8cf',
     loserBorder: '#c9c6bc',
     frameBg: '#0b0b0c',
-    frameShadow: blue,
-    watermarkStroke: 'rgba(52,57,245,0.52)',
-    cardStroke: 'rgba(14,14,15,0.22)',
+    frameShadow: paper,
+    watermarkStroke: 'rgba(248,246,240,0.42)',
+    cardStroke: 'rgba(14,14,15,0.2)',
   },
 ]
 
