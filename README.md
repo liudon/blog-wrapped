@@ -98,6 +98,7 @@ node scripts/crawl-cohort.mjs --input=blogs.txt --year=2026 --out=cohort-2026.js
    - `SITE_DOMAIN`（**可选**）：默认展示域名，例如 `blog-wrapped.example.com`。配置后，本地预览或 `*.workers.dev` / `*.pages.dev` 预览链接的海报底部会展示该域名；不填时，线上自定义域名也会自动读取当前访问域名展示。
    - `EXAMPLE_BLOGS`（**可选**）：首页下方固定置顶的示例分享卡片列表，支持逗号或换行分隔，直接填域名即可（最多 12 个），例如 `liudon.com, yufm.com`。不填时首页在无最近上墙站点前自动隐藏该区块；后续增删只需在 Cloudflare 后台修改变量，无需更新仓库代码（`wrangler.jsonc` 已启用 `keep_vars: true`，重复部署不会清空后台变量）。
    - `BLOCKED_BLOGS`（**可选**）：首页展示墙黑名单（逗号或换行分隔域名），用于随时一键下架异常站点，无需改动代码。
+   - `WORTH_URL`（**可选**）：Blog Worth 站点地址（例如 `https://blog-worth.liudon.xyz`）；配置后在顶部导航显示「博客估价 ↗」入口，未配置时不显示。
 4. **（可选）开启全球 24 小时 KV 持久缓存**（推荐在配置了 `EXAMPLE_BLOGS` 时开启，全球任意机房首次访问首页示例卡片均可秒开，超 24 小时自动后台刷新）：
    - 在 Cloudflare 后台 **Storage & Databases → Workers KV** 创建一个免费命名空间（如 `blog-wrapped-cache`）并复制其 **Namespace ID**；
    - 在 Worker 的 **Build settings → Build variables** 中添加 `WRAPPED_CACHE_KV_ID=<你的 Namespace ID>`，并将部署命令改为 `node scripts/cf-deploy.mjs`（无需把私密 ID 提交到仓库；不配置时自动回退到 24 小时边缘缓存）。

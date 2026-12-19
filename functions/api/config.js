@@ -248,11 +248,27 @@ export async function buildConfigPayload({
   if (examples.length === 0) allEmbedded = true;
   const cacheable = mode !== 'random' && (examples.length === 0 || (allEmbedded && !hasSignedPending));
 
+function normalizeWorthUrl(rawValue) {
+  const raw = String(rawValue || '').trim();
+  if (!raw || raw.length > 512) return '';
+  const hasExplicitHttp = /^https?:\/\//i.test(raw);
+  const looksLikeHostPort = /^[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(raw);
+  if (!hasExplicitHttp && !looksLikeHostPort && /^[a-z][a-z0-9+.-]*:/i.test(raw)) return '';
+  try {
+    const parsed = new URL(hasExplicitHttp ? raw : `https://${raw}`);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.href.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
   return {
     payload: {
       examples,
       totalShowcase,
       openedCount,
+      worthUrl: normalizeWorthUrl(env?.WORTH_URL),
     },
     cacheable,
   };

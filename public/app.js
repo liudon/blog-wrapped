@@ -21,6 +21,7 @@ const vsInputA = $('vs-a')
 const vsInputB = $('vs-b')
 const vsErr = $('vs-error')
 const navVs = $('nav-vs')
+const navWorth = $('nav-worth')
 const examplesSection = $('examples-section')
 const openedStat = $('opened-stat')
 const shuffleBtn = $('examples-shuffle')
@@ -533,6 +534,15 @@ async function loadExamples({ force = false } = {}) {
           ? payload.examples.length
           : 0,
       openedCount: Number.isInteger(payload?.openedCount) ? payload.openedCount : null,
+    }
+    const worthUrl = typeof payload?.worthUrl === 'string' ? payload.worthUrl.trim() : ''
+    if (navWorth) {
+      if (worthUrl) {
+        navWorth.href = worthUrl
+        navWorth.hidden = false
+      } else {
+        navWorth.hidden = true
+      }
     }
     updateShowcaseMeta(meta)
     writeCachedExampleSnapshot(payload?.examples, meta)

@@ -1850,7 +1850,7 @@ test('worker.js entrypoint routes /api/report, /api/articles, and static assets 
   // /api/config routing + EXAMPLE_BLOGS runtime parsing
   const rCfgEmpty = await worker.fetch(new Request('https://wrapped.example/api/config'), {}, { waitUntil() {} });
   assert.equal(rCfgEmpty.status, 200);
-  assert.deepEqual(await rCfgEmpty.json(), { examples: [], totalShowcase: 0, openedCount: null });
+  assert.deepEqual(await rCfgEmpty.json(), { examples: [], totalShowcase: 0, openedCount: null, worthUrl: '' });
 
   const rCfgMethod = await worker.fetch(new Request('https://wrapped.example/api/config', { method: 'POST' }), {}, { waitUntil() {} });
   assert.equal(rCfgMethod.status, 405);
@@ -1870,6 +1870,7 @@ test('worker.js entrypoint routes /api/report, /api/articles, and static assets 
     ],
     totalShowcase: 3,
     openedCount: null,
+    worthUrl: '',
   });
 
   // Direct Pages Function handler + max 12 cap
@@ -1884,6 +1885,7 @@ test('worker.js entrypoint routes /api/report, /api/articles, and static assets 
     ],
     totalShowcase: 2,
     openedCount: null,
+    worthUrl: '',
   });
 
   // Persistent 24h KV cache: /api/config embeds warm feeds directly & /api/report serves L2 KV hit
