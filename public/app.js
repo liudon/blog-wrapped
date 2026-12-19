@@ -74,23 +74,38 @@ const EXAMPLE_STYLES = [
 const exampleFeeds = new Map()
 const renderedExampleCards = []
 
+function syncWorthLink(url) {
+  if (!navWorth) return
+  const clean = typeof url === 'string' ? url.trim() : ''
+  if (clean) {
+    navWorth.href = clean
+    navWorth.hidden = false
+  } else {
+    navWorth.hidden = true
+  }
+}
+
 function readCachedExampleSnapshot() {
   try {
     const raw = localStorage.getItem(EXAMPLES_LIST_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw)
-    if (!parsed || !Array.isArray(parsed.items) || !parsed.items.length) return null
+    if (!parsed || typeof parsed !== 'object') return null
+    const items = Array.isArray(parsed.items) ? parsed.items : []
+    const worthUrl = typeof parsed.worthUrl === 'string' ? parsed.worthUrl.trim() : ''
+    if (!items.length && !worthUrl) return null
     return {
-      items: parsed.items,
-      totalShowcase: Number.isInteger(parsed.totalShowcase) ? parsed.totalShowcase : parsed.items.length,
+      items,
+      totalShowcase: Number.isInteger(parsed.totalShowcase) ? parsed.totalShowcase : items.length,
       openedCount: Number.isInteger(parsed.openedCount) ? parsed.openedCount : null,
+      worthUrl,
     }
   } catch {
     return null
   }
 }
 
-function writeCachedExampleSnapshot(items, { totalShowcase = 0, openedCount = null } = {}) {
+function writeCachedExampleSnapshot(items, { totalShowcase = 0, openedCount = null, worthUrl = '' } = {}) {
   try {
     const slim = (Array.isArray(items) ? items : [])
       .filter((it) => it && typeof it.blog === 'string' && it.blog.trim())
@@ -99,7 +114,8 @@ function writeCachedExampleSnapshot(items, { totalShowcase = 0, openedCount = nu
         host: (typeof it.host === 'string' && it.host.trim()) || it.blog.trim(),
         label: typeof it.label === 'string' ? it.label.trim() : '',
       }))
-    if (!slim.length) localStorage.removeItem(EXAMPLES_LIST_KEY)
+    const cleanWorthUrl = typeof worthUrl === 'string' ? worthUrl.trim() : ''
+    if (!slim.length && !cleanWorthUrl) localStorage.removeItem(EXAMPLES_LIST_KEY)
     else {
       localStorage.setItem(
         EXAMPLES_LIST_KEY,
@@ -107,6 +123,7 @@ function writeCachedExampleSnapshot(items, { totalShowcase = 0, openedCount = nu
           items: slim,
           totalShowcase: Number.isInteger(totalShowcase) ? totalShowcase : slim.length,
           openedCount: Number.isInteger(openedCount) ? openedCount : null,
+          worthUrl: cleanWorthUrl,
         }),
       )
     }
@@ -497,6 +514,9 @@ async function loadExamples({ force = false } = {}) {
   // Instant 0ms first-frame paint on repeat visits using cached snapshot while /api/config refreshes in parallel
   if (!force) {
     const snapshot = readCachedExampleSnapshot()
+    if (snapshot) {
+      syncWorthLink(snapshot.worthUrl)
+    }
     if (snapshot?.items?.length) {
       const hydratedLocal = snapshot.items.map((it) => {
         const feed = readCachedExampleFeed(it.blog)
@@ -527,6 +547,7 @@ async function loadExamples({ force = false } = {}) {
       }
       payload = await res.json()
     }
+    const worthUrl = typeof payload?.worthUrl === 'string' ? payload.worthUrl.trim() : ''
     const meta = {
       totalShowcase: Number.isInteger(payload?.totalShowcase)
         ? payload.totalShowcase
@@ -534,16 +555,9 @@ async function loadExamples({ force = false } = {}) {
           ? payload.examples.length
           : 0,
       openedCount: Number.isInteger(payload?.openedCount) ? payload.openedCount : null,
+      worthUrl,
     }
-    const worthUrl = typeof payload?.worthUrl === 'string' ? payload.worthUrl.trim() : ''
-    if (navWorth) {
-      if (worthUrl) {
-        navWorth.href = worthUrl
-        navWorth.hidden = false
-      } else {
-        navWorth.hidden = true
-      }
-    }
+    syncWorthLink(worthUrl)
     updateShowcaseMeta(meta)
     writeCachedExampleSnapshot(payload?.examples, meta)
     renderExamples(payload?.examples, { forceReplace: force })
