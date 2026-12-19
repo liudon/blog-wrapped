@@ -6,6 +6,7 @@ import { openVsPage } from './vs.js'
 import { buildVsPath, parseVsParams } from './vs-core.js'
 
 const REPORT_YEAR = 2026
+const DEFAULT_WORTH_URL = 'https://blog-worth.liudon.xyz'
 const $ = id => document.getElementById(id)
 const url = $('url')
 const form = $('generate')
@@ -77,12 +78,8 @@ const renderedExampleCards = []
 function syncWorthLink(url) {
   if (!navWorth) return
   const clean = typeof url === 'string' ? url.trim() : ''
-  if (clean) {
-    navWorth.href = clean
-    navWorth.hidden = false
-  } else {
-    navWorth.hidden = true
-  }
+  navWorth.href = clean || DEFAULT_WORTH_URL
+  navWorth.hidden = false
 }
 
 function readCachedExampleSnapshot() {
