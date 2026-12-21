@@ -4,6 +4,8 @@
 > 输入公开可访问的独立博客网址或 RSS / Atom / JSON Feed 链接，生成一份可互动播放、可保存分享的 2026 博客年度报告。
 
 - 在线体验：**[blog-wrapped.liudon.xyz](https://blog-wrapped.liudon.xyz)**
+- 姐妹项目：**[Blog Worth](https://blog-worth.liudon.xyz)**
+- 介绍与反馈：**[给博客做一份年度报告：Blog Wrapped 2026](https://liudon.com/posts/blog-wrapped-2026/)**
 - 作者博客：**[流动 · liudon.com](https://liudon.com)**
 
 ---
