@@ -2630,3 +2630,108 @@ test('WordPress RSS pagination continues past 5 pages and stops on duplicate pag
   assert.equal(dupPagedCalls, 1, 'Should stop immediately when ?paged=2 repeats page 1');
   assert.equal(dupReport.wrappedFeed.posts.length, 10);
 });
+
+test('文章空壳才尝试一次 Googlebot，补全正文并优先使用真实发布日期', async () => {
+  const siteOrigin = 'https://spa.example';
+  const shell = '<html><body><div id="app"></div><script type="module" src="/app.js"></script></body></html>';
+  const article = '<meta property="article:published_time" content="2026-12-24T08:32:15Z"><article><h1>冬日</h1><p>今天天气晴朗适合出去散步晒太阳。</p></article>';
+  for (const mode of ['backfill', 'hydrate']) {
+    const calls = [];
+    const result = await fetchArticleBatchCore({
+      siteOrigin, mode, items: [{ url: siteOrigin + '/post/1/', timestamp: Date.parse('2026-12-25') }],
+      fetchImpl: async (url, { headers }) => {
+        calls.push(headers['User-Agent']);
+        return new Response(calls.length === 1 ? shell : article);
+      },
+    });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0], 'BlogWrapped/2026');
+    assert.match(calls[1], /Googlebot\/2\.1/);
+    assert.equal(result.subrequestsUsed, 2);
+    assert.equal(result.fetched, 1);
+    assert.equal(result.parsed, 1);
+    assert.equal((result.posts || result.updates)[0].words, inspectArticleBody(article).wordCount);
+    if (mode === 'backfill') assert.equal(result.posts[0].date, '2026-12-24');
+  }
+
+  for (const [body, status, limit, expected] of [
+    [article, 200, 2, 1], ['Checking your browser', 200, 2, 1],
+    [shell, 403, 2, 1], [shell, 200, 1, 1], [shell, 200, 5, 2],
+  ]) {
+    const result = await fetchArticleBatchCore({
+      siteOrigin, mode: 'hydrate', items: [siteOrigin + '/post/1/'], subrequestBudget: limit,
+      fetchImpl: async () => new Response(body, { status }),
+    });
+    assert.equal(result.subrequestsUsed, expected);
+    assert.equal(result.complete, body === article);
+  }
+});
+
+test('SPA rendering hints are limited to sibling articles in one batch', async () => {
+  const siteOrigin = 'https://spa.example';
+  const items = Array.from({ length: 20 }, (_, i) => siteOrigin + '/post/' + i + '/');
+  const calls = [];
+  const fetchImpl = async (url, { headers }) => {
+    const ua = headers['User-Agent'];
+    calls.push([url, ua]);
+    if (url.endsWith('/19/')) return Response.redirect('https://cdn.example/post/19.html', 301);
+    if (ua.includes('Googlebot')) return new Response('<article>今天在公园里看到了很多好看的花。</article>');
+    return new Response('<body><div id="app"></div></body>');
+  };
+  const run = (urls) => fetchArticleBatchCore({ siteOrigin, mode: 'hydrate', items: urls, fetchImpl });
+  const result = await run(items);
+  assert.equal(result.subrequestsUsed, 27);
+  assert.equal(result.parsed, 19);
+  assert.equal(calls.find(([url]) => url.startsWith('https://cdn.example'))[1], 'BlogWrapped/2026');
+  assert.equal((await run(items.slice(0, 1))).subrequestsUsed, 2);
+  calls.length = 0;
+  await run([...items.slice(0, 8), siteOrigin + '/notes/a']);
+  assert.equal(calls.find(([url]) => url.endsWith('/notes/a'))[1], 'BlogWrapped/2026');
+});
+
+test('SPA fallback distinguishes refusal and network timeout from invalid content', async () => {
+  const siteOrigin = 'https://spa.example';
+  for (const status of [403, 567, 0]) {
+    const result = await fetchArticleBatchCore({
+      siteOrigin, mode: 'hydrate', items: [siteOrigin + '/post/1/'],
+      fetchImpl: async (url, { headers }) => {
+        if (!headers['User-Agent'].includes('Googlebot')) return new Response('<body>Loading...</body>');
+        if (!status) throw new DOMException('timeout', 'TimeoutError');
+        return new Response('', { status });
+      },
+    });
+    assert.equal(result.unparseable, 0);
+    assert.equal(result.blocked, status ? 1 : 0);
+    assert.equal(result.retryableFailed, status ? 0 : 1);
+    assert.equal(result.subrequestsUsed, status ? 2 : 4);
+  }
+});
+
+test('SPA direct 404/410 retries with normal UA, but a fallback miss cannot prove a live URL gone', async () => {
+  const siteOrigin = 'https://spa.example';
+  const siblings = Array.from({ length: 6 }, (_, i) => siteOrigin + '/post/' + i + '/');
+  const missing = siteOrigin + '/post/missing/';
+  for (const status of [404, 410]) {
+    const calls = [];
+    const fetchImpl = async (url, { headers }) => {
+      const bot = headers['User-Agent'].includes('Googlebot');
+      if (url === missing) {
+        calls.push(bot ? 'bot' : 'normal');
+        return new Response(null, { status });
+      }
+      if (!bot) return new Response('<body>Loading...</body>');
+      if (url.endsWith('/live/')) return new Response(null, { status });
+      return new Response('<article>这是一篇可以正常读取的博客文章。</article>');
+    };
+    const run = (items) => fetchArticleBatchCore({ siteOrigin, mode: 'hydrate', items, fetchImpl });
+    const batch = await run([...siblings, missing]);
+    assert.deepEqual(calls, ['bot', 'normal']);
+    assert.equal(batch.skipped, 1);
+    assert.equal(batch.blocked, 0);
+    assert.equal(batch.complete, true);
+
+    const live = await run([siteOrigin + '/post/live/']);
+    assert.equal(live.skipped, 0);
+    assert.equal(live.complete, false);
+  }
+});

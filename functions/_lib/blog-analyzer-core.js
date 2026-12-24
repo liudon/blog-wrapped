@@ -15,6 +15,7 @@
 
 const TARGET_YEAR = 2026;
 const USER_AGENT = 'BlogWrapped/2026';
+const GOOGLEBOT_UA = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
 
 const COMMON_FEED_PATHS = [
   '/index.xml',
@@ -220,7 +221,7 @@ function isResourceGoneHttp(error) {
 
 function isNonRetryableHttp(error) {
   const status = Number(error?.status);
-  return status === 400 || status === 401 || status === 403 || status === 404 || status === 410 || status === 451;
+  return status === 400 || status === 401 || status === 403 || status === 404 || status === 410 || status === 451 || status === 567;
 }
 
 async function readResponseBytesWithLimit(res, maxBytes, signal, { rejectOnOverflow = false } = {}) {
@@ -325,6 +326,9 @@ async function fetchWithBudgetAndRedirects(
           throw new Error('重定向次数过多');
         }
         currentUrl = normalizeBlogUrl(new URL(location, currentUrl).href);
+        if (headers['User-Agent'] === GOOGLEBOT_UA && new URL(currentUrl).origin !== new URL(url).origin) {
+          headers = { ...headers, 'User-Agent': USER_AGENT };
+        }
         continue;
       }
 
@@ -346,6 +350,7 @@ export async function safeFetchText(
     assertHostname = async () => {},
     budget = null,
     maxRedirects = 3,
+    userAgent = USER_AGENT,
   } = {},
 ) {
   const { res, finalUrl, signal, cleanup } = await fetchWithBudgetAndRedirects(url, {
@@ -355,7 +360,7 @@ export async function safeFetchText(
     budget,
     maxRedirects,
     headers: {
-      'User-Agent': USER_AGENT,
+      'User-Agent': userAgent,
       Accept:
         'application/rss+xml, application/atom+xml, application/feed+json, application/json, application/xml, text/xml, text/html;q=0.9, */*;q=0.8',
     },
@@ -2230,25 +2235,57 @@ function isRedirectedToSiteRoot(requestUrl, finalUrl) {
 
 // Unified single-article fetcher, redirect-to-root guard, body parser, and failure classifier
 // shared across Phase 1 Sitemap backfill, Phase 1 RSS hydrate, and Phase 2 `/api/articles` batches.
+// Local to one collection/batch. Two successful shell conversions enable reuse for sibling URLs.
+// A normal article or failed alternate view disables reuse for mixed directories.
+async function fetchArticlePage(url, request, renderHints) {
+  const parsed = new URL(url);
+  const directory = parsed.origin + parsed.pathname.replace(/[^/]+\/?$/, '');
+  const direct = renderHints.get(directory) >= 2;
+  let alternate = direct;
+  try {
+    let res = await safeFetchText(url, { ...request, userAgent: direct ? GOOGLEBOT_UA : USER_AGENT });
+    if (isRedirectedToSiteRoot(url, res.finalUrl)) {
+      renderHints.set(directory, -1);
+      return null;
+    }
+    let bodyInfo = inspectArticleBody(res.text);
+    const shell = !bodyInfo.parseable && !bodyInfo.isChallengePage &&
+      (bodyInfo.isLoadingShell || bodyInfo.wordCount === 0) &&
+      /<(?:body|script|div)\b/i.test(res.text);
+    if (!direct && shell && new URL(res.finalUrl).origin === parsed.origin &&
+        !extractArticleMetadata(res.text, res.finalUrl).isListingPage) {
+      alternate = true;
+      res = await safeFetchText(res.finalUrl, { ...request, maxRedirects: 0, userAgent: GOOGLEBOT_UA });
+      bodyInfo = inspectArticleBody(res.text);
+    }
+    const metadata = alternate || request.mode === 'backfill' ? extractArticleMetadata(res.text, res.finalUrl) : null;
+    if (!alternate || new URL(res.finalUrl).origin !== parsed.origin || !bodyInfo.parseable || metadata?.isListingPage) {
+      renderHints.set(directory, -1);
+    } else if (renderHints.get(directory) !== -1) {
+      renderHints.set(directory, (renderHints.get(directory) || 0) + 1);
+    }
+    return { res, bodyInfo, metadata };
+  } catch (err) {
+    if (alternate) {
+      renderHints.set(directory, -1);
+      // Only a fallback has already received a successful response with the normal UA.
+      if (!direct && isResourceGoneHttp(err)) return null;
+    }
+    throw err;
+  }
+}
+
 async function fetchAndParseSingleArticle(
   url,
-  { mode, year, fallbackTimestamp = null, fetchImpl, assertHostname, budget },
+  { mode, year, fallbackTimestamp = null, fetchImpl, assertHostname, budget, renderHints },
 ) {
   try {
-    const res = await safeFetchText(url, {
-      timeoutMs: 4500,
-      maxBytes: 1.5 * 1024 * 1024,
-      fetchImpl,
-      assertHostname,
-      budget,
-      maxRedirects: 2,
-    });
-    if (isRedirectedToSiteRoot(url, res.finalUrl)) {
-      return { outcome: 'blocked', fetched: true, reason: 'redirect-to-root', finalUrl: res.finalUrl };
-    }
-    const bodyInfo = inspectArticleBody(res.text);
+    const page = await fetchArticlePage(url, {
+      mode, maxBytes: 1.5 * 1024 * 1024, fetchImpl, assertHostname, budget, timeoutMs: 4500, maxRedirects: 2,
+    }, renderHints);
+    if (!page) return { outcome: 'blocked', fetched: true };
+    const { res, bodyInfo, metadata: extracted } = page;
     if (mode === 'backfill') {
-      const extracted = extractArticleMetadata(res.text, res.finalUrl);
       if (extracted.isListingPage) {
         return { outcome: 'skipped', fetched: true, reason: 'listing', title: extracted.title };
       }
@@ -2314,6 +2351,7 @@ export async function fetchArticleBatchCore(options = {}) {
   await assertHostname(originHost);
 
   const budget = createSubrequestBudget(subrequestBudget);
+  const renderHints = new Map();
   const rawItems = Array.isArray(items) ? items.slice(0, DEFAULT_ANALYZE_LIMITS.batchSize) : [];
   const validItems = [];
   const seenUrls = new Set();
@@ -2347,6 +2385,7 @@ export async function fetchArticleBatchCore(options = {}) {
 
   async function processOne(entry, allowRetry) {
     const r = await fetchAndParseSingleArticle(entry.url, {
+      renderHints,
       mode,
       year,
       fallbackTimestamp: entry.timestamp,
@@ -2454,6 +2493,7 @@ export async function analyzeBlogCore(rawUrl, options = {}) {
   const allowSpikeEarlyStop = options.allowSpikeEarlyStop ?? DEFAULT_ANALYZE_LIMITS.allowSpikeEarlyStop;
 
   const budget = createSubrequestBudget(subrequestBudget);
+  const renderHints = new Map();
   const normalizedUrl = normalizeBlogUrl(rawUrl);
   const parsed = new URL(normalizedUrl);
   await assertHostname(parsed.hostname);
@@ -2772,6 +2812,7 @@ export async function analyzeBlogCore(rawUrl, options = {}) {
       let done = 0;
       await runPool(missingSmUrls, 6, async (entry) => {
         const r = await fetchAndParseSingleArticle(entry.loc, {
+          renderHints,
           mode: 'backfill',
           year,
           fallbackTimestamp: entry.timestamp,
@@ -2893,6 +2934,7 @@ export async function analyzeBlogCore(rawUrl, options = {}) {
     await runPool(needHydration, 6, async (item) => {
       try {
         const r = await fetchAndParseSingleArticle(item.link, {
+          renderHints,
           mode: 'hydrate',
           year,
           fetchImpl,
