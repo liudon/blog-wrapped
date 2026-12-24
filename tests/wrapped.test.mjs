@@ -2552,3 +2552,81 @@ test('/api/config strips oversized cached avatars (>96KB) while preserving compa
   assert.equal(data.examples[0].feed.avatar, smallAvatar);
   assert.equal(data.examples[1].feed.avatar, '', 'Oversized >96KB avatar must be stripped from /api/config');
 });
+
+test('WordPress RSS pagination continues past 5 pages and stops on duplicate pages', async () => {
+  const makePageRss = (host, pageNum, count, year) => {
+    const items = Array.from({ length: count }, (_, i) => {
+      const idx = (pageNum - 1) * 10 + i + 1;
+      const month = Math.max(1, 12 - pageNum);
+      const day = Math.max(1, 20 - i);
+      return `<item><title>WP ${idx}</title><link>https://${host}/post/${idx}/</link>` +
+        `<pubDate>${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T08:00:00Z</pubDate>` +
+        `<description>Summary text for post ${idx}</description></item>`;
+    }).join('');
+    return `<?xml version="1.0"?><rss version="2.0"><channel><title>${host}</title>${items}</channel></rss>`;
+  };
+
+  const wpFetch = async (url) => {
+    const u = new URL(String(url));
+    if (u.pathname === '/') {
+      return new Response(
+        '<!doctype html><html><head><title>WP Multi</title><meta name="generator" content="WordPress 6.7"><link rel="alternate" type="application/rss+xml" href="/feed/"></head><body></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+      );
+    }
+    if (u.pathname === '/feed/') {
+      const paged = Number(u.searchParams.get('paged') || '1');
+      if (paged >= 1 && paged <= 6) {
+        return new Response(makePageRss('wpmulti.example', paged, 10, 2026), {
+          status: 200,
+          headers: { 'Content-Type': 'application/rss+xml; charset=utf-8' },
+        });
+      }
+      if (paged === 7) {
+        return new Response(makePageRss('wpmulti.example', paged, 5, 2025), {
+          status: 200,
+          headers: { 'Content-Type': 'application/rss+xml; charset=utf-8' },
+        });
+      }
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  const multiReport = await analyzeBlogCore('https://wpmulti.example/', {
+    year: 2026,
+    fetchImpl: wpFetch,
+    assertHostname: async () => {},
+  });
+  assert.equal(
+    multiReport.wrappedFeed.posts.filter((p) => p.date.startsWith('2026-')).length,
+    60,
+    'Should collect all 60 2026 posts across 6 pages',
+  );
+
+  let dupPagedCalls = 0;
+  const dupFetch = async (url) => {
+    const u = new URL(String(url));
+    if (u.pathname === '/') {
+      return new Response(
+        '<!doctype html><html><head><title>WP Dup</title><meta name="generator" content="WordPress 6.7"><link rel="alternate" type="application/rss+xml" href="/feed/"></head><body></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+      );
+    }
+    if (u.pathname === '/feed/') {
+      if (u.searchParams.get('paged')) dupPagedCalls += 1;
+      return new Response(makePageRss('wpdup.example', 1, 10, 2026), {
+        status: 200,
+        headers: { 'Content-Type': 'application/rss+xml; charset=utf-8' },
+      });
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  const dupReport = await analyzeBlogCore('https://wpdup.example/', {
+    year: 2026,
+    fetchImpl: dupFetch,
+    assertHostname: async () => {},
+  });
+  assert.equal(dupPagedCalls, 1, 'Should stop immediately when ?paged=2 repeats page 1');
+  assert.equal(dupReport.wrappedFeed.posts.length, 10);
+});

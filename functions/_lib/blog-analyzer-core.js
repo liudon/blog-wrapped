@@ -5,7 +5,7 @@
  * Capabilities:
  *  - SSRF-safe URL validation & private IP literal blocking (+ pluggable DNS guard for Node)
  *  - Homepage metadata & generator fingerprinting
- *  - RSS 2.0 / Atom 1.0 / JSON Feed 1.1 (+ WordPress ?paged=2..5)
+ *  - RSS 2.0 / Atom 1.0 / JSON Feed 1.1 (+ WordPress ?paged=2..20)
  *  - Static search index merging (/search.json, /index.json, /content.json)
  *  - Sitemap 2026 article backfill when RSS is truncated
  *  - Bounded parallel full-text article hydration (up to 50 posts, 8-way concurrency)
@@ -2566,10 +2566,11 @@ export async function analyzeBlogCore(rawUrl, options = {}) {
 
   // WordPress paged RSS
   if (bestFeed && bestFeed.format === 'rss' && bestFeedUrl && meta.generator === 'WordPress') {
+    const seenLinks = new Set(bestFeed.items.map((it) => it.link).filter(Boolean));
     const oldest = bestFeed.items.reduce((m, it) => Math.min(m, it.timestamp), Infinity);
     if (new Date(oldest).getUTCFullYear() >= year) {
-      for (let page = 2; page <= 5; page += 1) {
-        if (budget.remaining <= 0) break;
+      for (let page = 2; page <= 20; page += 1) {
+        if (budget.remaining <= 10) break;
         try {
           const pagedUrl = new URL(bestFeedUrl);
           pagedUrl.searchParams.set('paged', String(page));
@@ -2582,8 +2583,13 @@ export async function analyzeBlogCore(rawUrl, options = {}) {
           });
           const next = parseFeed(res.text, res.finalUrl);
           if (!next || !next.items.length) break;
-          bestFeed.items.push(...next.items);
-          const minTs = next.items.reduce((m, it) => Math.min(m, it.timestamp), Infinity);
+          const freshItems = next.items.filter((it) => !it.link || !seenLinks.has(it.link));
+          if (!freshItems.length) break;
+          for (const it of freshItems) {
+            if (it.link) seenLinks.add(it.link);
+          }
+          bestFeed.items.push(...freshItems);
+          const minTs = freshItems.reduce((m, it) => Math.min(m, it.timestamp), Infinity);
           if (new Date(minTs).getUTCFullYear() < year) break;
         } catch {
           break;
